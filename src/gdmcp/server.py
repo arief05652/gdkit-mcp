@@ -83,6 +83,49 @@ TimeoutParam = Annotated[
     float | None,
     Field(description="Timeout in seconds (not milliseconds), max 300."),
 ]
+PropertyValueParam = Annotated[
+    object,
+    Field(
+        description=(
+            "Plain JSON for primitives and arrays. Complex Godot types accept simple forms "
+            "based on the property type (Vector2: [x,y] or {x,y}; Color: [r,g,b,a], "
+            "{r,g,b,a}, or '#rrggbb') or the typed wrapper "
+            '{"type":"Vector2","value":[x,y]}.'
+        )
+    ),
+]
+InputEventsParam = Annotated[
+    list[dict[str, object]],
+    Field(
+        description=(
+            "Each event is one of: "
+            '{"type":"action","action":"ui_right","pressed":true|false}; '
+            '{"type":"key","key":"Right","pressed":true|false}; '
+            '{"type":"mouse_motion","position":[x,y],"relative":[dx,dy]}; '
+            '{"type":"mouse_button","position":[x,y],"button":"left","pressed":true|false}. '
+            "Key names use Godot names like Right, Space, Enter, Escape, A. "
+            "Pressed keys/actions stay held until a matching pressed:false event is sent."
+        )
+    ),
+]
+NodeSpecsParam = Annotated[
+    list[dict[str, object]],
+    Field(
+        description=(
+            'Each node spec is {"name":"Background","type":"ColorRect","parent":".",'
+            '"properties":{...}}. name is required; type defaults to Node; parent defaults to ".".'
+        )
+    ),
+]
+NodeUpdatesParam = Annotated[
+    list[dict[str, object]],
+    Field(
+        description=(
+            'Each update is {"node_path":"Background","name":"size","value":...}. '
+            "Complex values use the same simple or typed wrapper forms as set_node_property."
+        )
+    ),
+]
 
 
 def _tool_error(exc: GdmcpError) -> ToolError:
@@ -240,7 +283,16 @@ def create_server(
             return
         await invalidator(root, res_path)
 
-    file_service = FileService(resolved_settings, on_script_changed=invalidate_script)
+    async def notify_file_deleted(root: Path, res_path: str) -> None:
+        if not res_path.lower().endswith((".tscn", ".scn")):
+            return
+        await daemon_manager.request(root, "file_deleted", {"path": res_path})
+
+    file_service = FileService(
+        resolved_settings,
+        on_script_changed=invalidate_script,
+        on_file_deleted=notify_file_deleted,
+    )
     process_service = ProcessService(resolved_settings)
     uid_service = UidService(resolved_settings, daemon_manager)
 
@@ -511,7 +563,7 @@ def create_server(
         ),
     )
     async def send_input(
-        events: list[dict[str, object]],
+        events: InputEventsParam,
         project_path: str | None = None,
     ) -> SendInputResult:
         try:
@@ -727,7 +779,11 @@ def create_server(
 
     @server.tool(
         name="delete_file",
-        description="Delete a text or resource file inside the project.",
+        description=(
+            "Delete a text or resource file inside the project. If a deleted .tscn/.scn file is "
+            "the active daemon scene, its working copy is closed automatically. Prefer "
+            "delete_scene for active scenes when you need dirty-scene confirmation."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=True,
@@ -854,7 +910,11 @@ def create_server(
 
     @server.tool(
         name="set_project_setting",
-        description="Set one project.godot setting using a typed or plain JSON value.",
+        description=(
+            "Set one project.godot setting using a typed or plain JSON value. Common types accept "
+            "simple forms: Color [r,g,b,a], {r,g,b,a}, or '#rrggbb'; Vector2 [x,y] or {x,y}. "
+            'Typed wrapper: {"type":"Color","value":[r,g,b,a]}.'
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=True,
@@ -863,7 +923,7 @@ def create_server(
     )
     async def set_project_setting(
         key: str,
-        value: object,
+        value: PropertyValueParam,
         project_path: str | None = None,
     ) -> SetProjectSettingResult:
         try:
@@ -1052,7 +1112,9 @@ def create_server(
     @server.tool(
         name="run_script",
         description=(
-            "Run a GDScript file once in headless Godot and return stdout/stderr. "
+            "Run a GDScript file once in Godot and return stdout/stderr. Defaults to headless "
+            "with the Dummy audio driver. Set headless=false to use a visible display and real "
+            "audio driver for live audio/visual checks; set audio_driver to force a driver. "
             "Timeout is in seconds."
         ),
         annotations=_annotations(
@@ -1067,6 +1129,8 @@ def create_server(
         project_path: str | None = None,
         args: list[str] | None = None,
         timeout: TimeoutParam = None,
+        headless: bool = True,
+        audio_driver: str | None = None,
     ) -> RunScriptResult:
         try:
             return cast(
@@ -1076,6 +1140,8 @@ def create_server(
                     project_path,
                     args=args,
                     timeout=timeout,
+                    headless=headless,
+                    audio_driver=audio_driver,
                 ),
             )
         except GdmcpError as exc:
@@ -1232,7 +1298,11 @@ def create_server(
 
     @server.tool(
         name="add_node",
-        description="Add one or more nodes with typed properties to the working-copy scene.",
+        description=(
+            'Add one or more nodes with typed properties to the working-copy scene. Example: '
+            '{"nodes":[{"name":"Background","type":"ColorRect","parent":".",'
+            '"properties":{"size":[800,600],"color":[0.04,0.06,0.12,1]}}]}.'
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -1240,7 +1310,7 @@ def create_server(
         ),
     )
     async def add_node(
-        nodes: list[dict[str, object]],
+        nodes: NodeSpecsParam,
         project_path: str | None = None,
     ) -> AddNodeResult:
         try:
@@ -1253,7 +1323,11 @@ def create_server(
 
     @server.tool(
         name="set_node_property",
-        description="Set one property on a node using a typed or plain JSON value.",
+        description=(
+            "Set one property on a node using a typed or plain JSON value. Simple forms work "
+            "for common types: Vector2 [x,y] or {x,y}; Color [r,g,b,a], {r,g,b,a}, or '#rrggbb'; "
+            'Rect2 [x,y,w,h]. Typed wrapper: {"type":"Vector2","value":[x,y]}.'
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -1263,7 +1337,7 @@ def create_server(
     async def set_node_property(
         node_path: str,
         name: str,
-        value: object,
+        value: PropertyValueParam,
         project_path: str | None = None,
     ) -> SetNodePropertyResult:
         try:
@@ -1276,7 +1350,10 @@ def create_server(
 
     @server.tool(
         name="set_node_properties",
-        description="Set multiple node properties atomically in the working-copy scene.",
+        description=(
+            "Set multiple node properties atomically in the working-copy scene. Example: "
+            '{"updates":[{"node_path":"Background","name":"size","value":[800,600]}]}.'
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -1284,7 +1361,7 @@ def create_server(
         ),
     )
     async def set_node_properties(
-        updates: list[dict[str, object]],
+        updates: NodeUpdatesParam,
         project_path: str | None = None,
     ) -> SetNodePropertiesResult:
         try:

@@ -14,7 +14,7 @@
 
 Environment variables:
 
-- `GDMCP_PROJECT`: default Godot project directory.
+- `GDMCP_PROJECT`: default Godot project directory. If unset, the server searches the current working directory and its parents for `project.godot`.
 - `GODOT_BIN`: Godot editor binary name or path.
 - `GDMCP_REQUEST_TIMEOUT`: per-request timeout in seconds (default 30).
 - `GDMCP_KILL_GRACE`: seconds to wait between signals when stopping processes (default 2).
@@ -194,6 +194,10 @@ Notes:
 - Long operations (`run_headless_check`, `update_project_uids`, `wait_for_output`) emit MCP progress notifications when the client supplies a progress token.
 - Server instructions tell agents to verify gameplay/UI changes with automated checks (`run_scene`, `send_input`, `take_screenshot`, `stop_project`) instead of asking the user to play manually. Agents are told to announce non-headless game windows before opening them.
 - Tool `timeout` arguments are in seconds (not milliseconds) and are capped at 300 seconds. Oversized values fail fast with a hint to use `1.5` for `1500 ms`.
+- `set_node_property`, `set_node_properties`, `add_node`, and `set_project_setting` accept plain JSON for common Godot types based on the target type: `Vector2`/`Vector3` arrays or `{x,y}`, `Color` arrays, `{r,g,b,a}`, or `#rrggbb`, and `Rect2` arrays. Typed wrappers such as `{"type":"Vector2","value":[x,y]}` remain supported.
+- `send_input` events are documented in the tool schema: `action`, `key`, `mouse_motion`, and `mouse_button`. Pressed keys/actions stay held until a matching `pressed:false` event.
+- `run_script` defaults to headless with the Dummy audio driver. Pass `headless:false` (and optionally `audio_driver`) for live audio/display checks.
+- `delete_file` on a `.tscn`/`.scn` file that is the active daemon scene closes the working copy automatically; `delete_scene` still provides dirty-scene confirmation.
 - The server reports its version from the installed package metadata.
 - `SIGINT`, `SIGTERM`, and `SIGHUP` trigger graceful cleanup: tracked editor/game processes are stopped with escalation and Godot daemons are shut down cleanly before exit.
 
@@ -224,3 +228,4 @@ GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Pyth
 - `take_screenshot` requires a non-headless game window; headless games return a clear error. Windowed screenshot integration tests skip on CI without a display.
 - `save_scene` detects scene files changed on disk since load/save by content hash. Unsaved in-memory edits inside an open Godot editor window cannot be detected from outside the editor, so save the editor scene or close the editor before saving from the daemon.
 - Windows and macOS runtime behavior is covered by CI after the repository is pushed; local verification here runs Linux.
+- Headless Godot runs with the Dummy audio driver. Projects with active audio streams may print `ObjectDB instances were leaked at exit` warnings on shutdown; this is non-fatal and does not affect the process return code.

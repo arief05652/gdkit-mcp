@@ -402,6 +402,8 @@ async def test_run_script_headless_args_and_validation(
     assert result["script_path"] == "res://test.gd"
     assert result["stdout"] == "script out"
     assert result["stderr"] == "script err"
+    assert result["headless"] is True
+    assert result["audio_driver"] is None
     assert calls[-1] == [
         "/fake/godot",
         "--headless",
@@ -412,6 +414,22 @@ async def test_run_script_headless_args_and_validation(
         "--",
         "--fast",
         "1",
+    ]
+    live = await service.run_script(
+        "test.gd",
+        headless=False,
+        audio_driver="PulseAudio",
+    )
+    assert live["headless"] is False
+    assert live["audio_driver"] == "PulseAudio"
+    assert calls[-1] == [
+        "/fake/godot",
+        "--path",
+        str(project),
+        "--script",
+        "res://test.gd",
+        "--audio-driver",
+        "PulseAudio",
     ]
     with pytest.raises(GdmcpError) as exc:
         await service.run_script("missing.gd")
@@ -427,6 +445,12 @@ async def test_run_script_headless_args_and_validation(
         await service.run_script("test.gd", timeout=1500)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
     assert exc.value.hint == "Timeout is in seconds; use 1.5 for 1500 ms."
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("test.gd", headless="yes")  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("test.gd", audio_driver=" ")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
 
 
 async def test_send_input_and_screenshot_validation(
@@ -447,6 +471,11 @@ async def test_send_input_and_screenshot_validation(
         with pytest.raises(GdmcpError) as exc:
             await service.send_input(events)  # type: ignore[arg-type]
         assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.send_input([{"type": "key", "keycode": "Right", "pressed": True}])
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert exc.value.hint is not None and "not 'keycode'" in exc.value.hint
 
     for path in ("shot.jpg", "../escape.png", ".godot/shot.png", ""):
         with pytest.raises(GdmcpError) as exc:

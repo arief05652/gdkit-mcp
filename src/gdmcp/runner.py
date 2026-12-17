@@ -142,7 +142,13 @@ def _validate_input_events(events: object) -> list[JsonValue]:
         elif kind == "key":
             key = item.get("key")
             if not isinstance(key, str) or not key or "\x00" in key:
-                raise _invalid(f"events[{index}].key must be a non-empty string")
+                hint = (
+                    "Use 'key' (string), not 'keycode', for example "
+                    '{"type":"key","key":"Right","pressed":true}.'
+                    if "keycode" in item
+                    else 'Use {"type":"key","key":"Right","pressed":true|false}.'
+                )
+                raise _invalid(f"events[{index}].key must be a non-empty string", hint=hint)
             normalized.append(
                 {
                     "type": "key",
@@ -406,6 +412,8 @@ class ProcessService:
         *,
         args: Sequence[str] | None = None,
         timeout: float | None = None,
+        headless: bool = True,
+        audio_driver: str | None = None,
     ) -> JsonObject:
         root = require_project_root(resolve_root(self._settings, project_path))
         if not isinstance(script_path, str) or not script_path:
@@ -429,18 +437,26 @@ class ProcessService:
                 f"Unsupported script extension: {suffix or '<none>'}",
                 hint="Only GDScript (.gd) files are supported.",
             )
+        if not isinstance(headless, bool):
+            raise _invalid("headless must be a boolean")
+        if audio_driver is not None:
+            if (
+                not isinstance(audio_driver, str)
+                or not audio_driver.strip()
+                or "\x00" in audio_driver
+            ):
+                raise _invalid("audio_driver must be a non-empty string or null")
+            audio_driver = audio_driver.strip()
         user_args = _validate_user_args(args)
         script_timeout = _validate_timeout(timeout, self._settings.request_timeout)
         binary, version = await self._binary()
         res_script = to_res_path(root, resolved)
-        command = [
-            binary,
-            "--headless",
-            "--path",
-            str(root),
-            "--script",
-            res_script,
-        ]
+        command = [binary]
+        if headless:
+            command.append("--headless")
+        command.extend(["--path", str(root), "--script", res_script])
+        if audio_driver is not None:
+            command.extend(["--audio-driver", audio_driver])
         if user_args:
             command.append("--")
             command.extend(user_args)
@@ -459,6 +475,8 @@ class ProcessService:
             "stdout": result.stdout,
             "stderr": result.stderr,
             "godot_version": version,
+            "headless": headless,
+            "audio_driver": audio_driver,
         }
 
     @staticmethod

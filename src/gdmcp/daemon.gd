@@ -313,6 +313,8 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_save_scene_as(params)
 		"delete_scene":
 			return _handle_delete_scene(params)
+		"file_deleted":
+			return _handle_file_deleted(params)
 		"create_resource":
 			return _handle_create_resource(params)
 		"edit_resource":
@@ -677,7 +679,8 @@ func _object_properties(source: Object, depth: int, prop_filter: Array[String] =
 		var usage: int = int(prop.get("usage", 0))
 		if (usage & PROPERTY_USAGE_CATEGORY) != 0 or (usage & PROPERTY_USAGE_GROUP) != 0 or (usage & PROPERTY_USAGE_SUBGROUP) != 0:
 			continue
-		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 and (usage & PROPERTY_USAGE_STORAGE) == 0:
+		var explicitly_requested: bool = not prop_filter.is_empty() and prop_filter.has(prop_name)
+		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 and (usage & PROPERTY_USAGE_STORAGE) == 0 and not explicitly_requested:
 			continue
 		result[prop_name] = _serialize_value(source.get(prop_name), depth)
 	return result
@@ -1225,12 +1228,120 @@ func _find_property(node: Object, name: String) -> Dictionary:
 	return {}
 
 
-func _coerce_for_property(prop_type: int, value: Variant) -> Variant:
+func _number_array(raw: Variant, size: int) -> Array:
+	if typeof(raw) != TYPE_ARRAY:
+		return []
+	var items: Array = raw
+	if items.size() != size:
+		return []
+	for item in items:
+		if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+			return []
+	return items
+
+
+func _dict_numbers(raw: Variant, keys: Array) -> Array:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return []
+	var mapping: Dictionary = raw
+	var items: Array = []
+	for key in keys:
+		if not mapping.has(key):
+			return []
+		var item: Variant = mapping[key]
+		if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+			return []
+		items.append(item)
+	return items
+
+
+func _color_from_value(raw: Variant) -> Dictionary:
+	if typeof(raw) == TYPE_COLOR:
+		return _ok(raw)
+	if typeof(raw) == TYPE_STRING:
+		var text: String = str(raw)
+		var parsed: Color = Color.from_string(text, Color(-1.0, -1.0, -1.0, -1.0))
+		if parsed.r < 0.0:
+			return _fail("invalid_argument", "Invalid color string: " + text)
+		return _ok(parsed)
+	var items: Array = []
+	if typeof(raw) == TYPE_ARRAY:
+		items = _number_array(raw, 3)
+		if items.is_empty():
+			items = _number_array(raw, 4)
+	elif typeof(raw) == TYPE_DICTIONARY:
+		var mapping: Dictionary = raw
+		if mapping.has("r") and mapping.has("g") and mapping.has("b"):
+			var values: Array = [mapping["r"], mapping["g"], mapping["b"]]
+			if mapping.has("a"):
+				values.append(mapping["a"])
+			for item in values:
+				if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+					return _fail("invalid_argument", "Color components must be numbers")
+			items = values
+	if items.is_empty():
+		return _fail("invalid_argument", "Color value must be [r,g,b,a], {r,g,b,a}, or a hex string")
+	var alpha: float = float(items[3]) if items.size() == 4 else 1.0
+	return _ok(Color(float(items[0]), float(items[1]), float(items[2]), alpha))
+
+
+func _coerce_for_property(prop_type: int, value: Variant) -> Dictionary:
 	if prop_type == TYPE_INT and typeof(value) == TYPE_FLOAT:
-		return int(value)
+		return _ok(int(value))
 	if prop_type == TYPE_FLOAT and typeof(value) == TYPE_INT:
-		return float(value)
-	return value
+		return _ok(float(value))
+	if prop_type == TYPE_COLOR:
+		return _color_from_value(value)
+	if prop_type == TYPE_VECTOR2 or prop_type == TYPE_VECTOR2I:
+		var v2: Array = _number_array(value, 2)
+		if v2.is_empty():
+			v2 = _dict_numbers(value, ["x", "y"])
+		if not v2.is_empty():
+			if prop_type == TYPE_VECTOR2:
+				return _ok(Vector2(float(v2[0]), float(v2[1])))
+			return _ok(Vector2i(int(v2[0]), int(v2[1])))
+	if prop_type == TYPE_VECTOR3 or prop_type == TYPE_VECTOR3I:
+		var v3: Array = _number_array(value, 3)
+		if v3.is_empty():
+			v3 = _dict_numbers(value, ["x", "y", "z"])
+		if not v3.is_empty():
+			if prop_type == TYPE_VECTOR3:
+				return _ok(Vector3(float(v3[0]), float(v3[1]), float(v3[2])))
+			return _ok(Vector3i(int(v3[0]), int(v3[1]), int(v3[2])))
+	if prop_type == TYPE_VECTOR4 or prop_type == TYPE_VECTOR4I:
+		var v4: Array = _number_array(value, 4)
+		if v4.is_empty():
+			v4 = _dict_numbers(value, ["x", "y", "z", "w"])
+		if not v4.is_empty():
+			if prop_type == TYPE_VECTOR4:
+				return _ok(Vector4(float(v4[0]), float(v4[1]), float(v4[2]), float(v4[3])))
+			return _ok(Vector4i(int(v4[0]), int(v4[1]), int(v4[2]), int(v4[3])))
+	if prop_type == TYPE_RECT2 or prop_type == TYPE_RECT2I:
+		var rect: Array = _number_array(value, 4)
+		if rect.is_empty():
+			rect = _dict_numbers(value, ["x", "y", "width", "height"])
+		if not rect.is_empty():
+			if prop_type == TYPE_RECT2:
+				return _ok(Rect2(float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])))
+			return _ok(Rect2i(int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])))
+	if prop_type == TYPE_NODE_PATH and typeof(value) == TYPE_STRING:
+		return _ok(NodePath(str(value)))
+	return _ok(value)
+
+
+func _property_type_hint(prop_type: int) -> String:
+	match prop_type:
+		TYPE_COLOR:
+			return 'Use [r,g,b,a], {"r":r,"g":g,"b":b,"a":a}, "#rrggbb", or {"type":"Color","value":[r,g,b,a]}.'
+		TYPE_VECTOR2, TYPE_VECTOR2I:
+			return 'Use [x,y], {"x":x,"y":y}, or {"type":"Vector2","value":[x,y]}.'
+		TYPE_VECTOR3, TYPE_VECTOR3I:
+			return 'Use [x,y,z], {"x":x,"y":y,"z":z}, or {"type":"Vector3","value":[x,y,z]}.'
+		TYPE_VECTOR4, TYPE_VECTOR4I:
+			return 'Use [x,y,z,w], {"x":x,"y":y,"z":z,"w":w}, or {"type":"Vector4","value":[x,y,z,w]}.'
+		TYPE_RECT2, TYPE_RECT2I:
+			return 'Use [x,y,width,height], {"x":x,"y":y,"width":w,"height":h}, or {"type":"Rect2","value":[x,y,w,h]}.'
+	return 'Use a plain JSON value matching the property type or a typed wrapper {"type":"Vector2","value":[x,y]}.'
 
 
 func _types_compatible(expected: int, actual: int) -> bool:
@@ -1257,7 +1368,14 @@ func _apply_properties(target: Object, properties: Dictionary, disallow_name: bo
 		if not decoded.get("ok", false):
 			return decoded
 		var prop_type: int = int(info.get("type", TYPE_NIL))
-		var value: Variant = _coerce_for_property(prop_type, decoded.get("result", null))
+		var coerced: Dictionary = _coerce_for_property(prop_type, decoded.get("result", null))
+		if not coerced.get("ok", false):
+			return _fail(
+				"invalid_argument",
+				"Failed to set property: " + prop_name + " (expected " + type_string(prop_type) + "): " + str(coerced.get("error", {}).get("message", "invalid value")),
+				_property_type_hint(prop_type)
+			)
+		var value: Variant = coerced.get("result", null)
 		if prop_type == TYPE_ARRAY and typeof(value) == TYPE_ARRAY:
 			var current_raw: Variant = target.get(prop_name)
 			if typeof(current_raw) == TYPE_ARRAY:
@@ -1272,7 +1390,11 @@ func _apply_properties(target: Object, properties: Dictionary, disallow_name: bo
 		target.set(prop_name, value)
 		var current: Variant = target.get(prop_name)
 		if not _types_compatible(typeof(value), typeof(current)):
-			return _fail("invalid_argument", "Failed to set property: " + prop_name, "Check the property type and value.")
+			return _fail(
+				"invalid_argument",
+				"Failed to set property: " + prop_name + " (expected " + type_string(prop_type) + ", got " + type_string(typeof(value)) + ")",
+				_property_type_hint(prop_type)
+			)
 	return _ok({})
 
 
@@ -1890,6 +2012,17 @@ func _handle_save_scene_as(params: Dictionary) -> Dictionary:
 	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})
 
 
+func _handle_file_deleted(params: Dictionary) -> Dictionary:
+	var path_raw: Variant = params.get("path", null)
+	if typeof(path_raw) != TYPE_STRING or str(path_raw).is_empty():
+		return _fail("invalid_argument", "path must be a non-empty string")
+	var path: String = str(path_raw)
+	var closed: bool = _root != null and _scene_path == path
+	if closed:
+		_clear_scene()
+	return _ok({"path": path, "closed": closed, "dirty": _dirty})
+
+
 func _handle_delete_scene(params: Dictionary) -> Dictionary:
 	var validated: Dictionary = _validate_res_path(params.get("path", null), SCENE_EXTENSIONS, "scene")
 	if not validated.get("ok", false):
@@ -1992,6 +2125,13 @@ func _handle_get_project_setting(params: Dictionary) -> Dictionary:
 	return _ok({"key": key, "exists": true, "value": _serialize_value(ProjectSettings.get_setting(key))})
 
 
+func _setting_property_info(key: String) -> Dictionary:
+	for prop in ProjectSettings.get_property_list():
+		if str(prop.get("name", "")) == key:
+			return prop
+	return {}
+
+
 func _handle_set_project_setting(params: Dictionary) -> Dictionary:
 	var key_result: Dictionary = _validate_setting_key(params.get("key", null))
 	if not key_result.get("ok", false):
@@ -2002,7 +2142,19 @@ func _handle_set_project_setting(params: Dictionary) -> Dictionary:
 	var decoded: Dictionary = _decode_value(params.get("value", null))
 	if not decoded.get("ok", false):
 		return decoded
-	ProjectSettings.set_setting(key, decoded.get("result", null))
+	var value: Variant = decoded.get("result", null)
+	var info: Dictionary = _setting_property_info(key)
+	if not info.is_empty():
+		var prop_type: int = int(info.get("type", TYPE_NIL))
+		var coerced: Dictionary = _coerce_for_property(prop_type, value)
+		if not coerced.get("ok", false):
+			return _fail(
+				"invalid_argument",
+				"Failed to set project setting: " + key + " (expected " + type_string(prop_type) + "): " + str(coerced.get("error", {}).get("message", "invalid value")),
+				_property_type_hint(prop_type)
+			)
+		value = coerced.get("result", null)
+	ProjectSettings.set_setting(key, value)
 	var saved: Dictionary = _save_project_settings()
 	if not saved.get("ok", false):
 		return saved

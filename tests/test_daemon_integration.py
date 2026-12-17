@@ -774,6 +774,79 @@ async def test_phase3_node_ops_groups_signals_filters_and_delete(
 
 
 @requires_godot
+async def test_plain_json_coercion_scene_filter_and_file_delete(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    scenes = SceneService(settings, manager)
+    project_settings = ProjectSettingsService(settings, manager)
+    await scenes.create_scene("main.tscn", root_name="Main", root_type="Control")
+    await scenes.add_node(
+        [
+            {
+                "name": "Background",
+                "type": "ColorRect",
+                "properties": {
+                    "size": [800, 600],
+                    "color": {"r": 0.04, "g": 0.06, "b": 0.12, "a": 1.0},
+                },
+            }
+        ]
+    )
+    size = await scenes.set_node_property("Background", "size", {"x": 640, "y": 480})
+    assert size["value"] == {"type": "Vector2", "value": [640.0, 480.0]}
+    color = await scenes.set_node_property("Background", "color", "#ff8800")
+    color_value = color["value"]
+    assert isinstance(color_value, dict)
+    assert color_value["type"] == "Color"
+    assert color_value["value"] == pytest.approx([1.0, 0.53333336, 0.0, 1.0])
+    tree = await scenes.get_scene_tree(node_path="Background", properties=["size", "color"])
+    root = tree["root"]
+    assert isinstance(root, dict)
+    props = root["properties"]
+    assert isinstance(props, dict)
+    assert props["size"] == {"type": "Vector2", "value": [640.0, 480.0]}
+    color_prop = props["color"]
+    assert isinstance(color_prop, dict)
+    assert color_prop["type"] == "Color"
+    assert color_prop["value"] == pytest.approx([1.0, 0.53333336, 0.0, 1.0])
+    with pytest.raises(GdmcpError) as exc:
+        await scenes.set_node_property("Background", "size", {"x": "bad", "y": 1})
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert "Vector2" in exc.value.message
+    assert exc.value.hint is not None and "Vector2" in exc.value.hint
+
+    clear_color = await project_settings.set_project_setting(
+        "rendering/environment/defaults/default_clear_color",
+        {"r": 0.04, "g": 0.06, "b": 0.12, "a": 1.0},
+    )
+    clear_value = clear_color["value"]
+    assert isinstance(clear_value, dict)
+    assert clear_value["type"] == "Color"
+    assert clear_value["value"] == pytest.approx([0.04, 0.06, 0.12, 1.0])
+    settings_text = (project / "project.godot").read_text()
+    assert "default_clear_color=Color(" in settings_text
+    assert "default_clear_color={" not in settings_text
+    width = await project_settings.set_project_setting(
+        "display/window/size/viewport_width",
+        800.0,
+    )
+    assert width["value"] == 800
+
+    files = FileService(
+        settings,
+        on_file_deleted=lambda root, res_path: manager.request(
+            root, "file_deleted", {"path": res_path}
+        ),
+    )
+    await scenes.save_scene()
+    await scenes.create_scene("temp.tscn")
+    await files.delete_file("temp.tscn")
+    with pytest.raises(GdmcpError) as exc:
+        await scenes.get_scene_tree()
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@requires_godot
 async def test_phase3_save_guard_script_cache_and_project_settings(
     project: Path, settings: Settings, manager: DaemonManager
 ) -> None:

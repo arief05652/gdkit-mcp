@@ -186,6 +186,14 @@ async def test_server_annotations_schemas_version_and_progress(
     assert "seconds" in str(timeout_schema.get("description", ""))
     scene_tool = next(tool for tool in tools if tool.name == "run_scene")
     assert "visible game window" in (scene_tool.description or "")
+    input_tool = next(tool for tool in tools if tool.name == "send_input")
+    input_props = input_tool.inputSchema.get("properties")
+    assert isinstance(input_props, dict)
+    events_schema = input_props.get("events")
+    assert isinstance(events_schema, dict)
+    assert "ui_right" in str(events_schema.get("description", ""))
+    add_tool = next(tool for tool in tools if tool.name == "add_node")
+    assert "ColorRect" in (add_tool.description or "")
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.readOnlyHint is not None

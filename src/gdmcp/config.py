@@ -89,6 +89,14 @@ def _parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     )
 
 
+def _detect_project_root() -> Path | None:
+    current = Path.cwd().resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / "project.godot").is_file():
+            return candidate
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     project_path: Path | None = None
@@ -129,7 +137,9 @@ class Settings:
         source = os.environ if env is None else env
 
         project_raw = source.get("GDMCP_PROJECT", "").strip()
-        project_path = Path(project_raw).expanduser() if project_raw else None
+        project_path = (
+            Path(project_raw).expanduser() if project_raw else _detect_project_root()
+        )
 
         godot_raw = source.get("GODOT_BIN", "").strip()
         godot_bin = godot_raw or None

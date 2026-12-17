@@ -22,6 +22,21 @@ def service(project: Path) -> FileService:
     return FileService(Settings(project_path=project))
 
 
+async def test_delete_file_notifies_scene_callback(project: Path) -> None:
+    deleted: list[tuple[Path, str]] = []
+
+    async def on_deleted(root: Path, res_path: str) -> None:
+        deleted.append((root, res_path))
+
+    service = FileService(
+        Settings(project_path=project),
+        on_file_deleted=on_deleted,
+    )
+    (project / "scene.tscn").write_text("[gd_scene format=3]\n")
+    await service.delete_file("scene.tscn")
+    assert deleted == [(project, "res://scene.tscn")]
+
+
 async def test_read_file_lines_and_bounds(project: Path, service: FileService) -> None:
     (project / "lines.txt").write_bytes(b"one\ntwo\nthree\nfour\n")
     first = await service.read_file("lines.txt", offset=2, limit=2)

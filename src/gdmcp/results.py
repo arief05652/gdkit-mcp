@@ -62,6 +62,8 @@ class RunScriptResult(TypedDict):
     stdout: str
     stderr: str
     godot_version: str
+    headless: bool
+    audio_driver: str | None
 
 
 class DebugOutputResult(TypedDict):

@@ -256,7 +256,10 @@ class SceneService:
                     hint="Use parent, name, type, and properties.",
                 )
             if "name" not in spec:
-                raise _invalid(f"nodes[{index}] is missing name")
+                raise _invalid(
+                    f"nodes[{index}] is missing name",
+                    hint='Each node needs {"name":"NodeName","type":"Node","parent":".","properties":{}}.',
+                )
             item: JsonObject = {
                 "parent": _validate_node_path(spec.get("parent", ".")),
                 "name": _validate_node_name(spec["name"]),

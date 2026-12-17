@@ -56,6 +56,19 @@ def test_relative_project_path_resolves_from_cwd(
     assert settings.project_path == project.resolve()
 
 
+def test_auto_detects_project_root_from_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "game"
+    project.mkdir()
+    (project / "project.godot").write_text("config_version=5\n")
+    nested = project / "scripts"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    settings = Settings.from_env({})
+    assert settings.project_path == project.resolve()
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [

@@ -40,6 +40,7 @@ _RESOURCE_KINDS: dict[str, str] = {
 }
 _RESOURCE_EXTENSIONS = frozenset(_RESOURCE_KINDS)
 ScriptInvalidator = Callable[[Path, str], Awaitable[None]]
+FileDeletedCallback = Callable[[Path, str], Awaitable[None]]
 logger = logging.getLogger(__name__)
 
 
@@ -125,9 +126,11 @@ class FileService:
         settings: Settings,
         *,
         on_script_changed: ScriptInvalidator | None = None,
+        on_file_deleted: FileDeletedCallback | None = None,
     ) -> None:
         self._settings = settings
         self._on_script_changed = on_script_changed
+        self._on_file_deleted = on_file_deleted
 
     async def _notify_script_changed(self, root: Path, res_path: str) -> None:
         callback = self._on_script_changed
@@ -137,6 +140,15 @@ class FileService:
             await callback(root, res_path)
         except Exception as exc:  # noqa: BLE001
             logger.debug("script cache invalidation failed for %s: %s", res_path, exc)
+
+    async def _notify_file_deleted(self, root: Path, res_path: str) -> None:
+        callback = self._on_file_deleted
+        if callback is None:
+            return
+        try:
+            await callback(root, res_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("file deletion notification failed for %s: %s", res_path, exc)
 
     def _root(self, project_path: str | None) -> Path:
         return resolve_root(self._settings, project_path)
@@ -346,6 +358,7 @@ class FileService:
                 hint="Check file permissions and try again.",
             ) from exc
         await self._notify_script_changed(root, res_path)
+        await self._notify_file_deleted(root, res_path)
         return {"path": res_path, "deleted": True}
 
     async def move_file(
