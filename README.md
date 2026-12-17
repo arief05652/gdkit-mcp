@@ -34,7 +34,13 @@ uv tool install gd-mcp
 pip install gd-mcp
 ```
 
-This installs the `gdmcp` console command. Make sure the tool bin directory (for example `~/.local/bin`) is on `PATH`.
+This installs the `gdmcp` console command. Find the exact binary directory with:
+
+```bash
+uv tool dir --bin
+```
+
+By default this is `~/.local/bin` on Linux/macOS and `%USERPROFILE%\.local\bin` on Windows. Make sure that directory is on `PATH`, or use the absolute binary path in the MCP client configuration below.
 
 ### From source
 
@@ -112,13 +118,15 @@ The MCP server speaks stdio to the client and keeps Godot state in a persistent 
 
 Example for clients that use an `mcpServers` JSON block (Claude Desktop, Cursor, and similar).
 
-### Installed from PyPI or a built wheel
+### Installed with `uv tool` (PyPI, wheel, or source)
+
+MCP clients often start the server without loading your shell `PATH`, so use the absolute path to the installed `gdmcp` binary from `uv tool dir --bin`:
 
 ```json
 {
   "mcpServers": {
     "godot": {
-      "command": "gdmcp",
+      "command": "/home/you/.local/bin/gdmcp",
       "args": [],
       "env": {
         "GDMCP_PROJECT": "/path/to/godot-project",
@@ -128,6 +136,8 @@ Example for clients that use an `mcpServers` JSON block (Claude Desktop, Cursor,
   }
 }
 ```
+
+Replace `/home/you/.local/bin/gdmcp` with the output of `uv tool dir --bin` plus `/gdmcp`. On Windows, use the `.exe` path, for example `"command": "C:/Users/you/.local/bin/gdmcp.exe"`. If `gdmcp` is already on the MCP client's `PATH`, `"command": "gdmcp"` also works.
 
 ### Run from a source checkout with uv
 
@@ -175,6 +185,7 @@ Notes:
 - `GODOT_BIN` is optional when the Godot editor binary is on `PATH`.
 - Typical `GODOT_BIN` values: `/usr/local/bin/godot` or `/path/to/Godot_v4.8-stable_linux.x86_64` on Linux, `/Applications/Godot.app/Contents/MacOS/Godot` on macOS, and `C:/Tools/Godot_v4.8-stable_win64.exe` on Windows.
 - On Windows, use forward slashes in JSON paths or escape backslashes (`C:\\Tools\\...`).
+- For `uv tool install`, always prefer the absolute `gdmcp` binary path from `uv tool dir --bin` unless the MCP client is known to inherit your shell `PATH`.
 
 ## MCP behavior
 
