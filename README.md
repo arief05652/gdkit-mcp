@@ -1,6 +1,6 @@
-# gdmcp
+# gdkit-mcp
 
-`gd-mcp` is an MCP server for Godot 4 GDScript projects. The Python package is named `gd-mcp`, and the installed console command is `gdmcp`. Python 3.12-3.15 (tested), managed with uv.
+`gdkit-mcp` is an MCP server for Godot 4 GDScript projects. The Python package is named `gdkit-mcp`, and the installed console command is `gdmcp`. Python 3.12-3.15 (tested), managed with uv.
 
 ## Scope
 
@@ -29,9 +29,9 @@ See [PROGRESS.md](PROGRESS.md) for the current plan and status.
 ### From PyPI
 
 ```bash
-uv tool install gd-mcp
+uv tool install gdkit-mcp
 # or
-pip install gd-mcp
+pip install gdkit-mcp
 ```
 
 This installs the `gdmcp` console command. Find the exact binary directory with:
@@ -45,11 +45,11 @@ By default this is `~/.local/bin` on Linux/macOS and `%USERPROFILE%\.local\bin` 
 ### From source
 
 ```bash
-git clone https://github.com/arief05652/gd-mcp.git
-cd gd-mcp
+git clone https://github.com/arief05652/gd-mcp.git gdkit-mcp
+cd gdkit-mcp
 uv sync
 uv build
-uv tool install dist/gd_mcp-0.1.0-py3-none-any.whl
+uv tool install dist/gdkit_mcp-0.1.0-py3-none-any.whl
 ```
 
 You can also install the checkout directly without building first:
@@ -61,7 +61,7 @@ uv tool install .
 Or run it without installing it globally:
 
 ```bash
-uv run --locked --directory /path/to/gd-mcp gdmcp
+uv run --locked --directory /path/to/gdkit-mcp gdmcp
 ```
 
 ## How it works
@@ -69,7 +69,7 @@ uv run --locked --directory /path/to/gd-mcp gdmcp
 ```mermaid
 flowchart TD
     Client["MCP client<br/>(Claude Desktop, Cursor, etc.)"]
-    Server["gdmcp server<br/>(Python, FastMCP)"]
+    Server["gdkit-mcp server<br/>(Python, FastMCP)"]
 
     Client -->|"MCP over stdio (JSON-RPC)"| Server
     Server -->|"results / progress"| Client
@@ -150,7 +150,7 @@ Replace `/home/you/.local/bin/gdmcp` with the output of `uv tool dir --bin` plus
         "run",
         "--locked",
         "--directory",
-        "/path/to/gd-mcp",
+        "/path/to/gdkit-mcp",
         "gdmcp"
       ],
       "env": {
@@ -169,7 +169,7 @@ Replace `/home/you/.local/bin/gdmcp` with the output of `uv tool dir --bin` plus
   "mcpServers": {
     "godot": {
       "command": "uvx",
-      "args": ["--from", "gd-mcp", "gdmcp"],
+      "args": ["--from", "gdkit-mcp", "gdmcp"],
       "env": {
         "GDMCP_PROJECT": "/path/to/godot-project",
         "GODOT_BIN": "/path/to/godot"

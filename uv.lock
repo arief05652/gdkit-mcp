@@ -292,7 +292,7 @@ wheels = [
 ]
 
 [[package]]
-name = "gd-mcp"
+name = "gdkit-mcp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
