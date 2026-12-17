@@ -49,7 +49,7 @@ git clone https://github.com/arief05652/gd-mcp.git gdkit-mcp
 cd gdkit-mcp
 uv sync
 uv build
-uv tool install dist/gdkit_mcp-0.1.0-py3-none-any.whl
+uv tool install dist/gdkit_mcp-0.1.1-py3-none-any.whl
 ```
 
 You can also install the checkout directly without building first:
