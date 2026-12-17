@@ -1,6 +1,6 @@
 # gdmcp
 
-MCP server for Godot 4 GDScript projects. Python 3.12-3.15 (tested), managed with uv.
+`gd-mcp` is an MCP server for Godot 4 GDScript projects. The Python package is named `gd-mcp`, and the installed console command is `gdmcp`. Python 3.12-3.15 (tested), managed with uv.
 
 ## Scope
 
@@ -22,23 +22,106 @@ Environment variables:
 - `GDMCP_MAX_OUTPUT_LINES`: output buffer line cap (default 2000, minimum 1).
 - `GDMCP_DEBUG`: `true`/`false` internal debug logging to stderr (default false).
 
-See [godot-mcp-audit.md](godot-mcp-audit.md) for the problems this project replaces and [PROGRESS.md](PROGRESS.md) for the current plan and status.
+See [PROGRESS.md](PROGRESS.md) for the current plan and status.
+
+## Installation
+
+### From PyPI
+
+```bash
+uv tool install gd-mcp
+# or
+pip install gd-mcp
+```
+
+This installs the `gdmcp` console command. Make sure the tool bin directory (for example `~/.local/bin`) is on `PATH`.
+
+### From source
+
+```bash
+git clone https://github.com/arief05652/gd-mcp.git
+cd gd-mcp
+uv sync
+uv build
+uv tool install dist/gd_mcp-0.1.0-py3-none-any.whl
+```
+
+You can also install the checkout directly without building first:
+
+```bash
+uv tool install .
+```
+
+Or run it without installing it globally:
+
+```bash
+uv run --locked --directory /path/to/gd-mcp gdmcp
+```
+
+## How it works
+
+```text
+MCP client (Claude Desktop, Cursor, etc.)
+        |
+        | MCP over stdio (JSON-RPC)
+        v
+gdmcp server (Python, FastMCP)
+        |
+        +-- scene / resource / project settings tools
+        |       |
+        |       v
+        |   persistent headless Godot daemon per project
+        |       +-- authenticated localhost TCP (JSON-lines)
+        |       +-- in-memory working copy
+        |       +-- .godot/gdmcp.lock (one daemon per project)
+        |       +-- .godot/gdmcp/recovery.scn + recovery.json
+        |       +-- save_scene / save_scene_as -> project files
+        |
+        +-- file / search / input-map / autoload tools
+        |       |
+        |       v
+        |   project files (path guards, atomic writes)
+        |       +-- .gd changes invalidate daemon script cache
+        |
+        +-- run_project / run_scene / launch_editor / stop_project
+        |       |
+        |       v
+        |   tracked Godot game or editor process
+        |       +-- run_project / run_scene use game_bridge.gd
+        |       +-- authenticated localhost TCP to the bridge
+        |       +-- send_input -> Input.parse_input_event
+        |       +-- take_screenshot -> viewport PNG
+        |
+        +-- run_script / run_headless_check / update_project_uids
+                |
+                v
+            one-shot headless Godot processes
+```
+
+The MCP server speaks stdio to the client and keeps Godot state in a persistent headless daemon per project. Scene edits happen in the daemon working copy and reach disk only through `save_scene` or `save_scene_as`; `create_scene` writes the initial file immediately. Recovery files let a crashed daemon restore unsaved edits on restart.
 
 ## MCP client configuration
 
-Run the server over stdio from a checkout:
+Example for clients that use an `mcpServers` JSON block (Claude Desktop, Cursor, and similar).
 
-```bash
-GDMCP_PROJECT=/path/to/godot-project GODOT_BIN=/path/to/godot uv run --directory /path/to/gdmcp gdmcp
+### Installed from PyPI or a built wheel
+
+```json
+{
+  "mcpServers": {
+    "godot": {
+      "command": "gdmcp",
+      "args": [],
+      "env": {
+        "GDMCP_PROJECT": "/path/to/godot-project",
+        "GODOT_BIN": "/path/to/godot"
+      }
+    }
+  }
+}
 ```
 
-Or install the console script once:
-
-```bash
-uv tool install /path/to/gdmcp
-```
-
-Then point an MCP client at the server. Example for clients that use an `mcpServers` JSON block (Claude Desktop, Cursor, and similar):
+### Run from a source checkout with uv
 
 ```json
 {
@@ -49,7 +132,7 @@ Then point an MCP client at the server. Example for clients that use an `mcpServ
         "run",
         "--locked",
         "--directory",
-        "/path/to/gdmcp",
+        "/path/to/gd-mcp",
         "gdmcp"
       ],
       "env": {
@@ -61,7 +144,29 @@ Then point an MCP client at the server. Example for clients that use an `mcpServ
 }
 ```
 
-If you installed with `uv tool install`, use `"command": "gdmcp"` and `"args": []` instead. `GDMCP_PROJECT` is optional when every tool call passes `project_path`; `GODOT_BIN` is optional when Godot is on `PATH`.
+### Run from PyPI without installing with uvx
+
+```json
+{
+  "mcpServers": {
+    "godot": {
+      "command": "uvx",
+      "args": ["--from", "gd-mcp", "gdmcp"],
+      "env": {
+        "GDMCP_PROJECT": "/path/to/godot-project",
+        "GODOT_BIN": "/path/to/godot"
+      }
+    }
+  }
+}
+```
+
+Notes:
+
+- `GDMCP_PROJECT` is optional when every tool call passes `project_path`.
+- `GODOT_BIN` is optional when the Godot editor binary is on `PATH`.
+- Typical `GODOT_BIN` values: `/usr/local/bin/godot` or `/path/to/Godot_v4.8-stable_linux.x86_64` on Linux, `/Applications/Godot.app/Contents/MacOS/Godot` on macOS, and `C:/Tools/Godot_v4.8-stable_win64.exe` on Windows.
+- On Windows, use forward slashes in JSON paths or escape backslashes (`C:\\Tools\\...`).
 
 ## Tools
 
@@ -108,7 +213,7 @@ File tools reject paths outside the project, `.godot` paths, and `.cs` files. `w
 - The server reports its version from the installed package metadata.
 - `SIGINT`, `SIGTERM`, and `SIGHUP` trigger graceful cleanup: tracked editor/game processes are stopped with escalation and Godot daemons are shut down cleanly before exit.
 
-## Setup
+## Development
 
 ```bash
 uv sync
