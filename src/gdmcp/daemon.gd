@@ -6,7 +6,31 @@ const RECOVERY_DIR: String = "res://.godot/gdmcp"
 const RECOVERY_SCENE: String = "res://.godot/gdmcp/recovery.scn"
 const RECOVERY_META: String = "res://.godot/gdmcp/recovery.json"
 const SCENE_EXTENSIONS: Array[String] = ["tscn", "scn"]
-const RESOURCE_EXTENSIONS: Array[String] = ["tres", "res", "theme", "material", "gdshader", "shader"]
+const RESOURCE_EXTENSIONS: Array[String] = [
+	"tres",
+	"res",
+	"theme",
+	"material",
+	"gdshader",
+	"shader",
+	"gdshaderinc",
+	"tscn",
+	"scn",
+	"png",
+	"jpg",
+	"jpeg",
+	"webp",
+	"svg",
+	"bmp",
+	"tga",
+	"ogg",
+	"wav",
+	"mp3",
+	"ttf",
+	"otf",
+	"gd",
+]
+const EDITABLE_RESOURCE_EXTENSIONS: Array[String] = ["tres", "res", "theme", "material"]
 const TYPED_VALUE_NAMES: Array[String] = [
 	"Vector2",
 	"Vector2i",
@@ -14,12 +38,31 @@ const TYPED_VALUE_NAMES: Array[String] = [
 	"Vector3i",
 	"Vector4",
 	"Vector4i",
+	"Rect2",
+	"Rect2i",
+	"Transform2D",
+	"Transform3D",
+	"Basis",
+	"Quaternion",
+	"Plane",
+	"AABB",
+	"Projection",
 	"Color",
 	"NodePath",
 	"StringName",
 	"Array",
 	"Dictionary",
 	"Resource",
+	"PackedByteArray",
+	"PackedInt32Array",
+	"PackedInt64Array",
+	"PackedFloat32Array",
+	"PackedFloat64Array",
+	"PackedStringArray",
+	"PackedVector2Array",
+	"PackedVector3Array",
+	"PackedVector4Array",
+	"PackedColorArray",
 ]
 const INTERNAL_PROPERTIES: Array[String] = [
 	"name",
@@ -235,6 +278,10 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_save_scene()
 		"save_scene_as":
 			return _handle_save_scene_as(params)
+		"create_resource":
+			return _handle_create_resource(params)
+		"edit_resource":
+			return _handle_edit_resource(params)
 		"shutdown":
 			_shutdown_requested = true
 			return _ok({"shutdown": true})
@@ -383,6 +430,20 @@ func _instantiate_type(type_name: String) -> Dictionary:
 	return _ok(node)
 
 
+func _instantiate_resource(type_name: String) -> Dictionary:
+	if type_name.is_empty():
+		return _fail("invalid_argument", "Resource type must not be empty")
+	if not ClassDB.class_exists(type_name) or not ClassDB.can_instantiate(type_name):
+		return _fail("invalid_argument", "Unknown or non-instantiable resource type: " + type_name, "Use a built-in Godot Resource class.")
+	if not ClassDB.is_parent_class(type_name, "Resource"):
+		return _fail("invalid_argument", "Type is not a Resource: " + type_name)
+	var instance: Variant = ClassDB.instantiate(type_name)
+	var resource: Resource = instance as Resource
+	if resource == null:
+		return _fail("godot_error", "Failed to instantiate resource type: " + type_name)
+	return _ok(resource)
+
+
 func _ensure_owner_recursive(node: Node, owner: Node) -> void:
 	for child in node.get_children():
 		var child_node: Node = child
@@ -518,8 +579,12 @@ func _script_path(node: Node) -> Variant:
 
 
 func _node_properties(node: Node) -> Dictionary:
+	return _object_properties(node, 0)
+
+
+func _object_properties(source: Object, depth: int) -> Dictionary:
 	var result: Dictionary = {}
-	for prop in node.get_property_list():
+	for prop in source.get_property_list():
 		var prop_name: String = str(prop.get("name", ""))
 		if prop_name.is_empty() or INTERNAL_PROPERTIES.has(prop_name) or prop_name.begins_with("_"):
 			continue
@@ -528,11 +593,30 @@ func _node_properties(node: Node) -> Dictionary:
 			continue
 		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 and (usage & PROPERTY_USAGE_STORAGE) == 0:
 			continue
-		result[prop_name] = _serialize_value(node.get(prop_name))
+		result[prop_name] = _serialize_value(source.get(prop_name), depth)
 	return result
 
 
-func _serialize_value(value: Variant) -> Variant:
+func _array_element_type(array: Array) -> String:
+	if not array.is_typed():
+		return ""
+	var builtin: int = array.get_typed_builtin()
+	if builtin != TYPE_NIL and builtin != TYPE_OBJECT:
+		return type_string(builtin)
+	var class_name_value: StringName = array.get_typed_class_name()
+	if not str(class_name_value).is_empty():
+		return str(class_name_value)
+	var script: Variant = array.get_typed_script()
+	if script != null and script is Script:
+		var script_resource: Script = script
+		if not script_resource.resource_path.is_empty():
+			return script_resource.resource_path
+	return "Object" if builtin == TYPE_OBJECT else ""
+
+
+func _serialize_value(value: Variant, depth: int = 0) -> Variant:
+	if depth > 8:
+		return str(value)
 	match typeof(value):
 		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING:
 			return value
@@ -554,6 +638,59 @@ func _serialize_value(value: Variant) -> Variant:
 		TYPE_VECTOR4I:
 			var v4i: Vector4i = value
 			return {"type": "Vector4i", "value": [v4i.x, v4i.y, v4i.z, v4i.w]}
+		TYPE_RECT2:
+			var rect: Rect2 = value
+			return {"type": "Rect2", "value": [rect.position.x, rect.position.y, rect.size.x, rect.size.y]}
+		TYPE_RECT2I:
+			var rect_i: Rect2i = value
+			return {"type": "Rect2i", "value": [rect_i.position.x, rect_i.position.y, rect_i.size.x, rect_i.size.y]}
+		TYPE_TRANSFORM2D:
+			var t2: Transform2D = value
+			return {"type": "Transform2D", "value": [t2.x.x, t2.x.y, t2.y.x, t2.y.y, t2.origin.x, t2.origin.y]}
+		TYPE_TRANSFORM3D:
+			var t3: Transform3D = value
+			return {
+				"type": "Transform3D",
+				"value": [
+					t3.basis.x.x, t3.basis.x.y, t3.basis.x.z,
+					t3.basis.y.x, t3.basis.y.y, t3.basis.y.z,
+					t3.basis.z.x, t3.basis.z.y, t3.basis.z.z,
+					t3.origin.x, t3.origin.y, t3.origin.z,
+				],
+			}
+		TYPE_BASIS:
+			var basis: Basis = value
+			return {
+				"type": "Basis",
+				"value": [
+					basis.x.x, basis.x.y, basis.x.z,
+					basis.y.x, basis.y.y, basis.y.z,
+					basis.z.x, basis.z.y, basis.z.z,
+				],
+			}
+		TYPE_QUATERNION:
+			var quat: Quaternion = value
+			return {"type": "Quaternion", "value": [quat.x, quat.y, quat.z, quat.w]}
+		TYPE_PLANE:
+			var plane: Plane = value
+			return {"type": "Plane", "value": [plane.normal.x, plane.normal.y, plane.normal.z, plane.d]}
+		TYPE_AABB:
+			var box: AABB = value
+			return {
+				"type": "AABB",
+				"value": [box.position.x, box.position.y, box.position.z, box.size.x, box.size.y, box.size.z],
+			}
+		TYPE_PROJECTION:
+			var projection: Projection = value
+			return {
+				"type": "Projection",
+				"value": [
+					projection.x.x, projection.x.y, projection.x.z, projection.x.w,
+					projection.y.x, projection.y.y, projection.y.z, projection.y.w,
+					projection.z.x, projection.z.y, projection.z.z, projection.z.w,
+					projection.w.x, projection.w.y, projection.w.z, projection.w.w,
+				],
+			}
 		TYPE_COLOR:
 			var color: Color = value
 			return {"type": "Color", "value": [color.r, color.g, color.b, color.a]}
@@ -564,14 +701,78 @@ func _serialize_value(value: Variant) -> Variant:
 		TYPE_ARRAY:
 			var items: Array = []
 			for item in value:
-				items.append(_serialize_value(item))
-			return {"type": "Array", "value": items}
+				items.append(_serialize_value(item, depth + 1))
+			var array_result: Dictionary = {"type": "Array", "value": items}
+			var element_type: String = _array_element_type(value)
+			if not element_type.is_empty():
+				array_result["element_type"] = element_type
+			return array_result
 		TYPE_DICTIONARY:
 			var mapping: Dictionary = {}
 			var source: Dictionary = value
 			for key in source.keys():
-				mapping[str(key)] = _serialize_value(source[key])
+				mapping[str(key)] = _serialize_value(source[key], depth + 1)
 			return {"type": "Dictionary", "value": mapping}
+		TYPE_PACKED_BYTE_ARRAY:
+			var bytes: PackedByteArray = value
+			var byte_items: Array = []
+			for item in bytes:
+				byte_items.append(int(item))
+			return {"type": "PackedByteArray", "value": byte_items}
+		TYPE_PACKED_INT32_ARRAY:
+			var int32s: PackedInt32Array = value
+			var int32_items: Array = []
+			for item in int32s:
+				int32_items.append(int(item))
+			return {"type": "PackedInt32Array", "value": int32_items}
+		TYPE_PACKED_INT64_ARRAY:
+			var int64s: PackedInt64Array = value
+			var int64_items: Array = []
+			for item in int64s:
+				int64_items.append(int(item))
+			return {"type": "PackedInt64Array", "value": int64_items}
+		TYPE_PACKED_FLOAT32_ARRAY:
+			var float32s: PackedFloat32Array = value
+			var float32_items: Array = []
+			for item in float32s:
+				float32_items.append(float(item))
+			return {"type": "PackedFloat32Array", "value": float32_items}
+		TYPE_PACKED_FLOAT64_ARRAY:
+			var float64s: PackedFloat64Array = value
+			var float64_items: Array = []
+			for item in float64s:
+				float64_items.append(float(item))
+			return {"type": "PackedFloat64Array", "value": float64_items}
+		TYPE_PACKED_STRING_ARRAY:
+			var strings: PackedStringArray = value
+			var string_items: Array = []
+			for item in strings:
+				string_items.append(str(item))
+			return {"type": "PackedStringArray", "value": string_items}
+		TYPE_PACKED_VECTOR2_ARRAY:
+			var vec2s: PackedVector2Array = value
+			var vec2_items: Array = []
+			for item in vec2s:
+				vec2_items.append([item.x, item.y])
+			return {"type": "PackedVector2Array", "value": vec2_items}
+		TYPE_PACKED_VECTOR3_ARRAY:
+			var vec3s: PackedVector3Array = value
+			var vec3_items: Array = []
+			for item in vec3s:
+				vec3_items.append([item.x, item.y, item.z])
+			return {"type": "PackedVector3Array", "value": vec3_items}
+		TYPE_PACKED_VECTOR4_ARRAY:
+			var vec4s: PackedVector4Array = value
+			var vec4_items: Array = []
+			for item in vec4s:
+				vec4_items.append([item.x, item.y, item.z, item.w])
+			return {"type": "PackedVector4Array", "value": vec4_items}
+		TYPE_PACKED_COLOR_ARRAY:
+			var colors: PackedColorArray = value
+			var color_items: Array = []
+			for item in colors:
+				color_items.append([item.r, item.g, item.b, item.a])
+			return {"type": "PackedColorArray", "value": color_items}
 		TYPE_OBJECT:
 			if value == null:
 				return null
@@ -580,6 +781,11 @@ func _serialize_value(value: Variant) -> Variant:
 				var resource: Resource = object
 				if not resource.resource_path.is_empty():
 					return {"type": "Resource", "path": resource.resource_path}
+				return {
+					"type": "Resource",
+					"resource_type": resource.get_class(),
+					"properties": _object_properties(resource, depth + 1),
+				}
 			return str(value)
 		_:
 			return str(value)
@@ -623,6 +829,25 @@ func _number_list(raw: Variant, size: int, type_name: String) -> Dictionary:
 	return _ok(items)
 
 
+func _raw_list(raw: Variant, type_name: String) -> Dictionary:
+	if typeof(raw) != TYPE_ARRAY:
+		return _fail("invalid_argument", type_name + " value must be a list")
+	return _ok(raw)
+
+
+func _color_value(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_ARRAY:
+		return _fail("invalid_argument", "Color value must be a list")
+	var raw_items: Array = raw
+	if raw_items.size() != 3 and raw_items.size() != 4:
+		return _fail("invalid_argument", "Color needs 3 or 4 numbers")
+	for item in raw_items:
+		if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+			return _fail("invalid_argument", "Color values must be numbers")
+	var alpha: float = float(raw_items[3]) if raw_items.size() == 4 else 1.0
+	return _ok(Color(float(raw_items[0]), float(raw_items[1]), float(raw_items[2]), alpha))
+
+
 func _decode_typed(mapping: Dictionary) -> Dictionary:
 	var type_name: String = str(mapping.get("type", ""))
 	if type_name == "Vector2":
@@ -661,18 +886,68 @@ func _decode_typed(mapping: Dictionary) -> Dictionary:
 			return values
 		var v: Array = values.get("result", [])
 		return _ok(Vector4i(int(v[0]), int(v[1]), int(v[2]), int(v[3])))
+	if type_name == "Rect2":
+		var values: Dictionary = _number_list(mapping.get("value", null), 4, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Rect2(float(v[0]), float(v[1]), float(v[2]), float(v[3])))
+	if type_name == "Rect2i":
+		var values: Dictionary = _number_list(mapping.get("value", null), 4, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Rect2i(int(v[0]), int(v[1]), int(v[2]), int(v[3])))
+	if type_name == "Transform2D":
+		var values: Dictionary = _number_list(mapping.get("value", null), 6, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Transform2D(Vector2(float(v[0]), float(v[1])), Vector2(float(v[2]), float(v[3])), Vector2(float(v[4]), float(v[5]))))
+	if type_name == "Basis":
+		var values: Dictionary = _number_list(mapping.get("value", null), 9, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Basis(Vector3(float(v[0]), float(v[1]), float(v[2])), Vector3(float(v[3]), float(v[4]), float(v[5])), Vector3(float(v[6]), float(v[7]), float(v[8]))))
+	if type_name == "Transform3D":
+		var values: Dictionary = _number_list(mapping.get("value", null), 12, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		var basis: Basis = Basis(Vector3(float(v[0]), float(v[1]), float(v[2])), Vector3(float(v[3]), float(v[4]), float(v[5])), Vector3(float(v[6]), float(v[7]), float(v[8])))
+		return _ok(Transform3D(basis, Vector3(float(v[9]), float(v[10]), float(v[11]))))
+	if type_name == "Quaternion":
+		var values: Dictionary = _number_list(mapping.get("value", null), 4, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Quaternion(float(v[0]), float(v[1]), float(v[2]), float(v[3])))
+	if type_name == "Plane":
+		var values: Dictionary = _number_list(mapping.get("value", null), 4, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Plane(float(v[0]), float(v[1]), float(v[2]), float(v[3])))
+	if type_name == "AABB":
+		var values: Dictionary = _number_list(mapping.get("value", null), 6, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(AABB(Vector3(float(v[0]), float(v[1]), float(v[2])), Vector3(float(v[3]), float(v[4]), float(v[5]))))
+	if type_name == "Projection":
+		var values: Dictionary = _number_list(mapping.get("value", null), 16, type_name)
+		if not values.get("ok", false):
+			return values
+		var v: Array = values.get("result", [])
+		return _ok(Projection(
+			Vector4(float(v[0]), float(v[1]), float(v[2]), float(v[3])),
+			Vector4(float(v[4]), float(v[5]), float(v[6]), float(v[7])),
+			Vector4(float(v[8]), float(v[9]), float(v[10]), float(v[11])),
+			Vector4(float(v[12]), float(v[13]), float(v[14]), float(v[15])),
+		))
 	if type_name == "Color":
-		var raw_color: Variant = mapping.get("value", null)
-		if typeof(raw_color) != TYPE_ARRAY:
-			return _fail("invalid_argument", "Color value must be a list")
-		var raw_items: Array = raw_color
-		if raw_items.size() != 3 and raw_items.size() != 4:
-			return _fail("invalid_argument", "Color needs 3 or 4 numbers")
-		for item in raw_items:
-			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
-				return _fail("invalid_argument", "Color values must be numbers")
-		var alpha: float = float(raw_items[3]) if raw_items.size() == 4 else 1.0
-		return _ok(Color(float(raw_items[0]), float(raw_items[1]), float(raw_items[2]), alpha))
+		return _color_value(mapping.get("value", null))
 	if type_name == "NodePath":
 		if typeof(mapping.get("value", null)) != TYPE_STRING:
 			return _fail("invalid_argument", "NodePath value must be a string")
@@ -706,17 +981,154 @@ func _decode_typed(mapping: Dictionary) -> Dictionary:
 				return decoded_value
 			out_dict[key] = decoded_value.get("result", null)
 		return _ok(out_dict)
+	if type_name == "PackedByteArray":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var byte_values: PackedByteArray = PackedByteArray()
+		for item in source_values:
+			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+				return _fail("invalid_argument", "PackedByteArray values must be integers")
+			var byte_value: int = int(item)
+			if byte_value < 0 or byte_value > 255:
+				return _fail("invalid_argument", "PackedByteArray values must be between 0 and 255")
+			byte_values.append(byte_value)
+		return _ok(byte_values)
+	if type_name == "PackedInt32Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var int32_values: PackedInt32Array = PackedInt32Array()
+		for item in source_values:
+			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+				return _fail("invalid_argument", "PackedInt32Array values must be integers")
+			int32_values.append(int(item))
+		return _ok(int32_values)
+	if type_name == "PackedInt64Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var int64_values: PackedInt64Array = PackedInt64Array()
+		for item in source_values:
+			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+				return _fail("invalid_argument", "PackedInt64Array values must be integers")
+			int64_values.append(int(item))
+		return _ok(int64_values)
+	if type_name == "PackedFloat32Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var float32_values: PackedFloat32Array = PackedFloat32Array()
+		for item in source_values:
+			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+				return _fail("invalid_argument", "PackedFloat32Array values must be numbers")
+			float32_values.append(float(item))
+		return _ok(float32_values)
+	if type_name == "PackedFloat64Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var float64_values: PackedFloat64Array = PackedFloat64Array()
+		for item in source_values:
+			if typeof(item) != TYPE_FLOAT and typeof(item) != TYPE_INT:
+				return _fail("invalid_argument", "PackedFloat64Array values must be numbers")
+			float64_values.append(float(item))
+		return _ok(float64_values)
+	if type_name == "PackedStringArray":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var string_values: PackedStringArray = PackedStringArray()
+		for item in source_values:
+			if typeof(item) != TYPE_STRING:
+				return _fail("invalid_argument", "PackedStringArray values must be strings")
+			string_values.append(str(item))
+		return _ok(string_values)
+	if type_name == "PackedVector2Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var vector2_values: PackedVector2Array = PackedVector2Array()
+		for item in source_values:
+			var components: Dictionary = _number_list(item, 2, type_name)
+			if not components.get("ok", false):
+				return components
+			var v: Array = components.get("result", [])
+			vector2_values.append(Vector2(float(v[0]), float(v[1])))
+		return _ok(vector2_values)
+	if type_name == "PackedVector3Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var vector3_values: PackedVector3Array = PackedVector3Array()
+		for item in source_values:
+			var components: Dictionary = _number_list(item, 3, type_name)
+			if not components.get("ok", false):
+				return components
+			var v: Array = components.get("result", [])
+			vector3_values.append(Vector3(float(v[0]), float(v[1]), float(v[2])))
+		return _ok(vector3_values)
+	if type_name == "PackedVector4Array":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var vector4_values: PackedVector4Array = PackedVector4Array()
+		for item in source_values:
+			var components: Dictionary = _number_list(item, 4, type_name)
+			if not components.get("ok", false):
+				return components
+			var v: Array = components.get("result", [])
+			vector4_values.append(Vector4(float(v[0]), float(v[1]), float(v[2]), float(v[3])))
+		return _ok(vector4_values)
+	if type_name == "PackedColorArray":
+		var raw_values: Dictionary = _raw_list(mapping.get("value", null), type_name)
+		if not raw_values.get("ok", false):
+			return raw_values
+		var source_values: Array = raw_values.get("result", [])
+		var color_values: PackedColorArray = PackedColorArray()
+		for item in source_values:
+			var color_result: Dictionary = _color_value(item)
+			if not color_result.get("ok", false):
+				return color_result
+			var color: Color = color_result.get("result", Color.WHITE)
+			color_values.append(color)
+		return _ok(color_values)
 	if type_name == "Resource":
-		var validated: Dictionary = _validate_res_path(mapping.get("path", null), RESOURCE_EXTENSIONS, "resource")
-		if not validated.get("ok", false):
-			return validated
-		var resource_path: String = str(validated.get("result", ""))
-		if not ResourceLoader.exists(resource_path):
-			return _fail("not_found", "Resource not found: " + resource_path)
-		var resource: Resource = load(resource_path) as Resource
-		if resource == null:
-			return _fail("godot_error", "Failed to load resource: " + resource_path)
-		return _ok(resource)
+		if mapping.has("path"):
+			var validated: Dictionary = _validate_res_path(mapping.get("path", null), RESOURCE_EXTENSIONS, "resource")
+			if not validated.get("ok", false):
+				return validated
+			var resource_path: String = str(validated.get("result", ""))
+			if not ResourceLoader.exists(resource_path):
+				return _fail("not_found", "Resource not found: " + resource_path)
+			var resource: Resource = load(resource_path) as Resource
+			if resource == null:
+				return _fail("godot_error", "Failed to load resource: " + resource_path)
+			return _ok(resource)
+		var raw_resource_type: Variant = mapping.get("resource_type", null)
+		if typeof(raw_resource_type) != TYPE_STRING or str(raw_resource_type).is_empty():
+			return _fail("invalid_argument", "Resource needs either 'path' or 'resource_type'", "Use a resource path or an inline resource_type with properties.")
+		var instantiated: Dictionary = _instantiate_resource(str(raw_resource_type))
+		if not instantiated.get("ok", false):
+			return instantiated
+		var inline_resource: Resource = instantiated.get("result", null) as Resource
+		var raw_properties: Variant = mapping.get("properties", {})
+		if raw_properties != null:
+			if typeof(raw_properties) != TYPE_DICTIONARY:
+				return _fail("invalid_argument", "Resource properties must be an object")
+			var applied: Dictionary = _apply_properties(inline_resource, raw_properties, false)
+			if not applied.get("ok", false):
+				return applied
+		return _ok(inline_resource)
 	return _fail("invalid_argument", "Unsupported typed value: " + type_name)
 
 
@@ -745,22 +1157,34 @@ func _types_compatible(expected: int, actual: int) -> bool:
 	return false
 
 
-func _apply_properties(node: Node, properties: Dictionary) -> Dictionary:
+func _apply_properties(target: Object, properties: Dictionary, disallow_name: bool = false) -> Dictionary:
 	for key in properties.keys():
 		if typeof(key) != TYPE_STRING or str(key).is_empty():
 			return _fail("invalid_argument", "Property names must be non-empty strings")
 		var prop_name: String = key
-		if prop_name == "name":
+		if disallow_name and prop_name == "name":
 			return _fail("invalid_argument", "Property 'name' cannot be set directly", "Set the name when adding a node.")
-		var info: Dictionary = _find_property(node, prop_name)
+		var info: Dictionary = _find_property(target, prop_name)
 		if info.is_empty():
 			return _fail("invalid_argument", "Unknown property: " + prop_name, "Use get_scene_tree to inspect property names.")
 		var decoded: Dictionary = _decode_value(properties[key])
 		if not decoded.get("ok", false):
 			return decoded
-		var value: Variant = _coerce_for_property(int(info.get("type", TYPE_NIL)), decoded.get("result", null))
-		node.set(prop_name, value)
-		var current: Variant = node.get(prop_name)
+		var prop_type: int = int(info.get("type", TYPE_NIL))
+		var value: Variant = _coerce_for_property(prop_type, decoded.get("result", null))
+		if prop_type == TYPE_ARRAY and typeof(value) == TYPE_ARRAY:
+			var current_raw: Variant = target.get(prop_name)
+			if typeof(current_raw) == TYPE_ARRAY:
+				var current_array: Array = current_raw
+				if current_array.is_typed():
+					var typed_array: Array = current_array.duplicate()
+					var source_array: Array = value
+					typed_array.assign(source_array)
+					if typed_array.size() != source_array.size() or typed_array != source_array:
+						return _fail("invalid_argument", "Failed to set property: " + prop_name, "Check the array element type and value.")
+					value = typed_array
+		target.set(prop_name, value)
+		var current: Variant = target.get(prop_name)
 		if not _types_compatible(typeof(value), typeof(current)):
 			return _fail("invalid_argument", "Failed to set property: " + prop_name, "Check the property type and value.")
 	return _ok({})
@@ -902,7 +1326,7 @@ func _handle_add_node(params: Dictionary) -> Dictionary:
 				_rollback_added(added)
 				return _fail("invalid_argument", "properties must be an object")
 			var props: Dictionary = props_raw
-			var applied: Dictionary = _apply_properties(node, props)
+			var applied: Dictionary = _apply_properties(node, props, true)
 			if not applied.get("ok", false):
 				_rollback_added(added)
 				return applied
@@ -946,7 +1370,7 @@ func _handle_set_node_property(params: Dictionary) -> Dictionary:
 		return _fail("invalid_argument", "Property name must be a non-empty string")
 	var properties: Dictionary = {}
 	properties[str(prop_name)] = params.get("value", null)
-	var applied: Dictionary = _apply_properties(node, properties)
+	var applied: Dictionary = _apply_properties(node, properties, true)
 	if not applied.get("ok", false):
 		return applied
 	_dirty = true
@@ -1053,3 +1477,57 @@ func _handle_save_scene_as(params: Dictionary) -> Dictionary:
 		_scene_path = old_path
 		return result
 	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})
+
+
+func _handle_create_resource(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), EDITABLE_RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	var overwrite_raw: Variant = params.get("overwrite", false)
+	if typeof(overwrite_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "overwrite must be a boolean")
+	var overwrite: bool = bool(overwrite_raw)
+	if FileAccess.file_exists(path) and not overwrite:
+		return _fail("invalid_argument", "Resource already exists: " + path, "Use edit_resource or pass overwrite=true.")
+	var resource_type_raw: Variant = params.get("resource_type", null)
+	if typeof(resource_type_raw) != TYPE_STRING or str(resource_type_raw).is_empty():
+		return _fail("invalid_argument", "resource_type must be a non-empty string")
+	var instantiated: Dictionary = _instantiate_resource(str(resource_type_raw))
+	if not instantiated.get("ok", false):
+		return instantiated
+	var resource: Resource = instantiated.get("result", null) as Resource
+	var props_raw: Variant = params.get("properties", {})
+	if props_raw != null:
+		if typeof(props_raw) != TYPE_DICTIONARY:
+			return _fail("invalid_argument", "properties must be an object")
+		var applied: Dictionary = _apply_properties(resource, props_raw, false)
+		if not applied.get("ok", false):
+			return applied
+	_ensure_directory_for_res_path(path)
+	var save_error: int = ResourceSaver.save(resource, path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save resource: " + error_string(save_error))
+	return _ok({"path": path, "resource_type": resource.get_class(), "saved": true})
+
+
+func _handle_edit_resource(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), EDITABLE_RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Resource not found: " + path, "Check the path and try again.")
+	var loaded: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE) as Resource
+	if loaded == null:
+		return _fail("godot_error", "Failed to load resource: " + path)
+	var props_raw: Variant = params.get("properties", null)
+	if typeof(props_raw) != TYPE_DICTIONARY:
+		return _fail("invalid_argument", "properties must be an object")
+	var applied: Dictionary = _apply_properties(loaded, props_raw, false)
+	if not applied.get("ok", false):
+		return applied
+	var save_error: int = ResourceSaver.save(loaded, path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save resource: " + error_string(save_error))
+	return _ok({"path": path, "resource_type": loaded.get_class(), "saved": true})

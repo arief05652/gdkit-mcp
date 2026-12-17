@@ -23,6 +23,18 @@ _RESOURCE_KINDS: dict[str, str] = {
     ".gdshaderinc": "shader",
     ".theme": "theme",
     ".material": "material",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".webp": "image",
+    ".svg": "image",
+    ".bmp": "image",
+    ".tga": "image",
+    ".ogg": "audio",
+    ".wav": "audio",
+    ".mp3": "audio",
+    ".ttf": "font",
+    ".otf": "font",
 }
 _RESOURCE_EXTENSIONS = frozenset(_RESOURCE_KINDS)
 

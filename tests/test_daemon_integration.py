@@ -347,6 +347,248 @@ async def test_run_project_output_and_headless_check(
 
 
 @requires_godot
+async def test_extended_typed_values_and_typed_array(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    (project / "types.gd").write_text(
+        "extends Node\n"
+        "\n"
+        "@export var rect: Rect2 = Rect2()\n"
+        "@export var rect_i: Rect2i = Rect2i()\n"
+        "@export var transform: Transform2D = Transform2D()\n"
+        "@export var transform3: Transform3D = Transform3D()\n"
+        "@export var basis: Basis = Basis()\n"
+        "@export var quat: Quaternion = Quaternion()\n"
+        "@export var plane: Plane = Plane()\n"
+        "@export var box: AABB = AABB()\n"
+        "@export var projection: Projection = Projection()\n"
+        "@export var bytes: PackedByteArray = PackedByteArray()\n"
+        "@export var int32s: PackedInt32Array = PackedInt32Array()\n"
+        "@export var int64s: PackedInt64Array = PackedInt64Array()\n"
+        "@export var float32s: PackedFloat32Array = PackedFloat32Array()\n"
+        "@export var float64s: PackedFloat64Array = PackedFloat64Array()\n"
+        "@export var strings: PackedStringArray = PackedStringArray()\n"
+        "@export var vec2s: PackedVector2Array = PackedVector2Array()\n"
+        "@export var vec3s: PackedVector3Array = PackedVector3Array()\n"
+        "@export var vec4s: PackedVector4Array = PackedVector4Array()\n"
+        "@export var colors: PackedColorArray = PackedColorArray()\n"
+        "@export var typed: Array[Vector2] = []\n"
+    )
+    await service.add_node([{"name": "Types", "type": "Node"}])
+    await service.attach_script("Types", "types.gd")
+    values: dict[str, object] = {
+        "rect": {"type": "Rect2", "value": [1, 2, 3, 4]},
+        "rect_i": {"type": "Rect2i", "value": [1, 2, 3, 4]},
+        "transform": {"type": "Transform2D", "value": [1, 0, 0, 1, 2, 3]},
+        "transform3": {"type": "Transform3D", "value": [1, 0, 0, 0, 1, 0, 0, 0, 1, 4, 5, 6]},
+        "basis": {"type": "Basis", "value": [1, 0, 0, 0, 1, 0, 0, 0, 1]},
+        "quat": {"type": "Quaternion", "value": [0, 0, 0, 1]},
+        "plane": {"type": "Plane", "value": [0, 1, 0, 2]},
+        "box": {"type": "AABB", "value": [1, 2, 3, 4, 5, 6]},
+        "projection": {"type": "Projection", "value": [float(v) for v in range(16)]},
+        "bytes": {"type": "PackedByteArray", "value": [0, 128, 255]},
+        "int32s": {"type": "PackedInt32Array", "value": [-1, 2]},
+        "int64s": {"type": "PackedInt64Array", "value": [-3, 4]},
+        "float32s": {"type": "PackedFloat32Array", "value": [1.5, 2.5]},
+        "float64s": {"type": "PackedFloat64Array", "value": [3.5]},
+        "strings": {"type": "PackedStringArray", "value": ["a", "b"]},
+        "vec2s": {"type": "PackedVector2Array", "value": [[1, 2], [3, 4]]},
+        "vec3s": {"type": "PackedVector3Array", "value": [[1, 2, 3]]},
+        "vec4s": {"type": "PackedVector4Array", "value": [[1, 2, 3, 4]]},
+        "colors": {"type": "PackedColorArray", "value": [[1, 0.5, 0]]},
+        "typed": {
+            "type": "Array",
+            "element_type": "Vector2",
+            "value": [{"type": "Vector2", "value": [5, 6]}],
+        },
+    }
+    for name, value in values.items():
+        updated = await service.set_node_property("Types", name, value)
+        assert updated["dirty"] is True
+    tree = await service.get_scene_tree()
+    root = tree["root"]
+    assert isinstance(root, dict)
+    node = root["children"][0]
+    assert isinstance(node, dict)
+    props = node["properties"]
+    assert isinstance(props, dict)
+    assert props["rect"] == {"type": "Rect2", "value": [1.0, 2.0, 3.0, 4.0]}
+    assert props["rect_i"] == {"type": "Rect2i", "value": [1, 2, 3, 4]}
+    assert props["transform"] == {
+        "type": "Transform2D",
+        "value": [1.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+    }
+    assert props["transform3"]["value"][9:] == [4.0, 5.0, 6.0]
+    assert props["basis"] == {
+        "type": "Basis",
+        "value": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    }
+    assert props["quat"] == {"type": "Quaternion", "value": [0.0, 0.0, 0.0, 1.0]}
+    assert props["plane"] == {"type": "Plane", "value": [0.0, 1.0, 0.0, 2.0]}
+    assert props["box"] == {
+        "type": "AABB",
+        "value": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    }
+    assert props["projection"]["value"] == [float(v) for v in range(16)]
+    assert props["bytes"] == {"type": "PackedByteArray", "value": [0, 128, 255]}
+    assert props["int32s"] == {"type": "PackedInt32Array", "value": [-1, 2]}
+    assert props["int64s"] == {"type": "PackedInt64Array", "value": [-3, 4]}
+    assert props["float32s"] == {"type": "PackedFloat32Array", "value": [1.5, 2.5]}
+    assert props["float64s"] == {"type": "PackedFloat64Array", "value": [3.5]}
+    assert props["strings"] == {"type": "PackedStringArray", "value": ["a", "b"]}
+    assert props["vec2s"] == {
+        "type": "PackedVector2Array",
+        "value": [[1.0, 2.0], [3.0, 4.0]],
+    }
+    assert props["vec3s"] == {"type": "PackedVector3Array", "value": [[1.0, 2.0, 3.0]]}
+    assert props["vec4s"] == {
+        "type": "PackedVector4Array",
+        "value": [[1.0, 2.0, 3.0, 4.0]],
+    }
+    assert props["colors"] == {
+        "type": "PackedColorArray",
+        "value": [[1.0, 0.5, 0.0, 1.0]],
+    }
+    assert props["typed"] == {
+        "type": "Array",
+        "element_type": "Vector2",
+        "value": [{"type": "Vector2", "value": [5.0, 6.0]}],
+    }
+    with pytest.raises(GdmcpError) as exc:
+        await service.set_node_property(
+            "Types",
+            "typed",
+            {"type": "Array", "element_type": "Vector2", "value": ["bad"]},
+        )
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@requires_godot
+async def test_resource_create_edit_inline_and_assign(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    created = await service.create_resource(
+        "shapes/box.tres",
+        "RectangleShape2D",
+        properties={"size": {"type": "Vector2", "value": [4, 6]}},
+    )
+    assert created["path"] == "res://shapes/box.tres"
+    assert created["resource_type"] == "RectangleShape2D"
+    assert created["saved"] is True
+    assert "RectangleShape2D" in (project / "shapes" / "box.tres").read_text()
+
+    edited = await service.edit_resource(
+        "shapes/box.tres",
+        {"size": {"type": "Vector2", "value": [8, 10]}},
+    )
+    assert edited["saved"] is True
+    assert "Vector2(8, 10)" in (project / "shapes" / "box.tres").read_text()
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_resource("shapes/box.tres", "RectangleShape2D")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    await service.create_resource("shapes/box.tres", "RectangleShape2D", overwrite=True)
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_resource("shapes/bad.tres", "Node")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.edit_resource("shapes/missing.tres", {"resource_name": "X"})
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+    (project / "other.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Other" type="Node"]\n'
+    )
+    (project / "holder.gd").write_text(
+        "extends Node\n\n@export var shape: Resource\n@export var packed: PackedScene\n"
+    )
+    await service.create_scene("main.tscn")
+    await service.add_node(
+        [
+            {"name": "Shape", "type": "CollisionShape2D"},
+            {"name": "Holder", "type": "Node"},
+        ]
+    )
+    await service.attach_script("Holder", "holder.gd")
+    assigned = await service.set_node_property(
+        "Shape",
+        "shape",
+        {"type": "Resource", "path": "res://shapes/box.tres"},
+    )
+    assert assigned["value"] == {"type": "Resource", "path": "res://shapes/box.tres"}
+    inline = await service.set_node_property(
+        "Shape",
+        "shape",
+        {
+            "type": "Resource",
+            "resource_type": "RectangleShape2D",
+            "properties": {"size": {"type": "Vector2", "value": [2, 3]}},
+        },
+    )
+    assert inline["value"]["resource_type"] == "RectangleShape2D"
+    assert inline["value"]["properties"]["size"] == {
+        "type": "Vector2",
+        "value": [2.0, 3.0],
+    }
+    packed = await service.set_node_property(
+        "Holder",
+        "packed",
+        {"type": "Resource", "path": "res://other.tscn"},
+    )
+    assert packed["value"] == {"type": "Resource", "path": "res://other.tscn"}
+
+
+@requires_godot
+async def test_run_scene_and_run_script_integration(project: Path, settings: Settings) -> None:
+    (project / "runner_test.gd").write_text(
+        "extends SceneTree\n"
+        "\n"
+        "func _initialize() -> void:\n"
+        '\tprint("SCRIPT_ARGS:" + ",".join(OS.get_cmdline_user_args()))\n'
+        "\tquit(0)\n"
+    )
+    (project / "scene_runner.gd").write_text(
+        "extends Node\n"
+        "\n"
+        "func _ready() -> void:\n"
+        '\tprint("SCENE_MARKER")\n'
+        "\tget_tree().quit(0)\n"
+    )
+    (project / "scene_runner.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n'
+        '[ext_resource type="Script" path="res://scene_runner.gd" id="1"]\n'
+        '[node name="SceneRunner" type="Node"]\n'
+        'script = ExtResource("1")\n'
+    )
+    processes = ProcessService(settings)
+    try:
+        script_result = await processes.run_script(
+            "runner_test.gd", args=["alpha", "beta"]
+        )
+        assert script_result["ok"] is True
+        assert script_result["script_path"] == "res://runner_test.gd"
+        assert "SCRIPT_ARGS:alpha,beta" in script_result["stdout"]
+
+        started = await processes.run_scene(
+            "scene_runner.tscn", headless=True, args=["ignored"]
+        )
+        assert started["process"] == "game"
+        waited = await processes.wait_for_output(pattern="SCENE_MARKER", timeout=20.0)
+        assert waited["matched"] is True
+        await processes.stop_project()
+        output = await processes.get_debug_output(cursor=0)
+        entries = output["entries"]
+        assert isinstance(entries, list)
+        assert any(
+            "SCENE_MARKER" in entry["text"] for entry in entries if isinstance(entry, dict)
+        )
+    finally:
+        await processes.close()
+
+
+@requires_godot
 async def test_uid_tools_with_godot_44(
     project: Path, settings: Settings, manager: DaemonManager
 ) -> None:

@@ -227,3 +227,44 @@ async def test_requires_project_path(backend: FakeBackend) -> None:
     with pytest.raises(GdmcpError) as exc:
         await service.get_scene_tree()
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_create_and_edit_resource(
+    project: Path, backend: FakeBackend, service: SceneService
+) -> None:
+    created = await service.create_resource(
+        "shapes\\box.tres",
+        "RectangleShape2D",
+        properties={"size": {"type": "Vector2", "value": [4, 6]}},
+    )
+    assert created["method"] == "create_resource"
+    assert (project / "shapes").is_dir()
+    assert backend.calls[-1][2] == {
+        "path": "res://shapes/box.tres",
+        "resource_type": "RectangleShape2D",
+        "properties": {"size": {"type": "Vector2", "value": [4.0, 6.0]}},
+        "overwrite": False,
+    }
+    (project / "shapes" / "box.tres").write_text("[gd_resource]")
+    edited = await service.edit_resource(
+        "shapes/box.tres",
+        {"size": {"type": "Vector2", "value": [8, 10]}},
+    )
+    assert edited["method"] == "edit_resource"
+    assert backend.calls[-1][2] == {
+        "path": "res://shapes/box.tres",
+        "properties": {"size": {"type": "Vector2", "value": [8.0, 10.0]}},
+    }
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_resource("shapes/box.txt", "RectangleShape2D")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_resource("shapes/box.tres", " ")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.edit_resource("shapes/missing.tres", {"resource_name": "X"})
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.edit_resource("shapes/box.tres", ["not", "a", "dict"])  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT

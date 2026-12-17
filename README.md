@@ -69,20 +69,24 @@ Status, projects, processes, and files:
 
 - `godot_status`, `get_godot_version`: Godot binary/version, daemon status, and tracked process status.
 - `list_projects`, `get_project_info`: bounded project discovery and cached project metadata/structure.
-- `launch_editor`, `run_project`, `stop_project`: tracked editor/game processes with output buffers.
+- `launch_editor`, `run_project`, `run_scene`, `stop_project`: tracked editor/game processes with output buffers. `run_project` and `run_scene` accept `scene`, `quit_after`, and user `args`.
+- `run_script`: run a GDScript file once in headless Godot with user args and return stdout/stderr.
 - `get_debug_output`, `wait_for_output`: bounded incremental output with cursor and pattern wait.
 - `read_file`, `write_file`, `edit_file`: project-contained atomic text file operations.
 - `search_project`, `list_resources`: bounded text search and Godot resource listing.
 - `run_headless_check`: GDScript parse check for one file or the whole project via Godot exit codes.
 - `get_uid`, `update_project_uids`: Godot 4.4+ resource UIDs; update defaults to dry-run.
 
-Scene tools:
+Scene and resource tools:
 
 - `get_scene_tree`: inspect the working-copy tree, node paths, scripts, and properties.
 - `create_scene`, `open_scene`, `reload_scene`: manage the active working copy.
 - `add_node`: add a batch of nodes with typed properties.
 - `set_node_property`, `remove_node`, `attach_script`: edit the working copy.
+- `create_resource`, `edit_resource`: create and edit `.tres`/`.res`/`.theme`/`.material` resources with typed properties.
 - `save_scene`, `save_scene_as`: persist the working copy to disk.
+
+Typed values cover vectors, `Rect2`, `Transform2D`/`Transform3D`, `Basis`, `Quaternion`, `Plane`, `AABB`, `Projection`, `Color`, `NodePath`, `StringName`, `Array` (with `element_type`), `Dictionary`, `Packed*Array`, and `Resource` paths or inline resources (`resource_type` + `properties`). Resource assignment accepts scenes, scripts, images, audio, fonts, shaders, and resource files.
 
 Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project. The daemon accepts multiple connections, clients reconnect without restarting it, and every mutation is mirrored to `.godot/gdmcp/recovery.scn` so a crash restart restores unsaved edits. A clean shutdown removes the recovery files.
 

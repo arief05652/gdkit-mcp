@@ -299,3 +299,94 @@ async def test_run_headless_check_script_and_project(
     with pytest.raises(GdmcpError) as exc:
         await service.run_headless_check(timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_run_project_scene_args_and_run_scene(
+    project: Path, fake_manager: FakeManager, service: ProcessService
+) -> None:
+    (project / "level.tscn").write_text("[gd_scene format=3]\n")
+    await service.run_project(
+        headless=True,
+        scene="level.tscn",
+        quit_after=5,
+        args=["--difficulty", "hard"],
+    )
+    assert fake_manager.started[-1][1] == [
+        "/fake/godot",
+        "--headless",
+        "--path",
+        str(project),
+        "--quit-after",
+        "5",
+        "res://level.tscn",
+        "--",
+        "--difficulty",
+        "hard",
+    ]
+
+    await service.run_scene("level.tscn")
+    assert fake_manager.started[-1][1] == [
+        "/fake/godot",
+        "--path",
+        str(project),
+        "res://level.tscn",
+    ]
+
+    for kwargs in (
+        {"scene": "level.txt"},
+        {"quit_after": 0},
+        {"quit_after": True},
+        {"args": "not-a-list"},
+        {"args": [1]},
+        {"args": ["bad\x00arg"]},
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.run_project(**kwargs)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_project(scene="missing.tscn")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_scene("")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_run_script_headless_args_and_validation(
+    project: Path, service: ProcessService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "test.gd").write_text("extends SceneTree\n")
+    calls: list[list[str]] = []
+
+    async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
+        del kwargs
+        calls.append(list(args))
+        return CommandResult(0, "script out", "script err")
+
+    monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
+    result = await service.run_script("test.gd", args=["--fast", "1"])
+    assert result["ok"] is True
+    assert result["returncode"] == 0
+    assert result["script_path"] == "res://test.gd"
+    assert result["stdout"] == "script out"
+    assert result["stderr"] == "script err"
+    assert calls[-1] == [
+        "/fake/godot",
+        "--headless",
+        "--path",
+        str(project),
+        "--script",
+        "res://test.gd",
+        "--",
+        "--fast",
+        "1",
+    ]
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("missing.gd")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    (project / "bad.cs").write_text("class X {}")
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("bad.cs")
+    assert exc.value.code is ErrorCode.UNSUPPORTED_LANGUAGE
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("test.gd", timeout=0)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT

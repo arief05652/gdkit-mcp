@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 0-4 selesai. Perbaikan bug prioritas tinggi (Fase 1 feedback) selesai.
+Status: Fase 0-4 selesai. Perbaikan bug Fase 1 feedback selesai; Fase 2 feedback selesai kecuali kirim input dan screenshot.
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -88,6 +88,32 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] `_apply_properties` memvalidasi tipe hasil set dan menolak perubahan `name` langsung lewat `set_node_property`
 - [x] `attach_script` memvalidasi script bisa di-load, `can_instantiate()`, dan kompatibel dengan node
 - [x] Test unit dan integration untuk mode file, typed dict, dirty/discard, dan script invalid
+
+### Fase 2: Fungsional inti dari feedback
+
+- [x] Tool `run_scene` dan `run_script` untuk menjalankan scene tertentu dan script/test headless dengan stdout/stderr
+- [~] Loop verifikasi visual: kirim input dan screenshot belum diimplementasikan (screenshot viewport masih di luar scope)
+- [x] Argumen `run_project` (`--scene`, `--quit-after`, user args setelah `--`) dan tool `run_script`/`run_scene`
+- [x] Resource: `create_resource`, `edit_resource`, assign Resource lebih luas (`.png`, `.tscn`, `.ogg`, `.ttf`, `.gd`, dll.), dan inline resource (`resource_type` + `properties`)
+- [x] Typed value lengkap: `Rect2`, `Transform2D`, `Transform3D`, `Basis`, `Quaternion`, `Plane`, `AABB`, `Projection`, `Packed*Array`, typed array (`element_type`), dan inline resource
+- [x] Test unit dan integration untuk typed value, resource, `run_scene`, dan `run_script` (Godot 4.3 dan 4.8)
+
+### Fase 3: Operasi file, node, dan guard editor
+
+- [ ] Delete/move/rename file
+- [ ] Rename/duplicate/reparent node
+- [ ] Batch `set_node_property`
+- [ ] Group dan signal
+- [ ] Edit `project.godot`, input map, autoload
+- [ ] Hapus scene
+- [ ] Filter `get_scene_tree` per node/property agar hemat token
+- [ ] Guard sinkronisasi editor: save daemon vs scene editor yang belum disimpan
+- [ ] Invalidasi cache script daemon setelah `write_file`
+
+### Fase 4: Perbaikan daemon
+
+- [ ] Ganti busy loop `OS.delay_msec(1)` di `_on_frame` dengan Timer agar daemon idle tidak makan ~2% CPU
+- [x] Validasi `attach_script` (script valid, bisa di-instantiate, kompatibel dengan node) — selesai di Fase 1
 
 ## Di luar scope
 

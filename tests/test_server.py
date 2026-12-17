@@ -59,6 +59,8 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "get_project_info",
         "launch_editor",
         "run_project",
+        "run_scene",
+        "run_script",
         "stop_project",
         "get_debug_output",
         "wait_for_output",
@@ -78,6 +80,8 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "set_node_property",
         "remove_node",
         "attach_script",
+        "create_resource",
+        "edit_resource",
         "save_scene",
         "save_scene_as",
     }
@@ -148,7 +152,7 @@ async def test_server_annotations_schemas_version_and_progress(
     assert server._mcp_server.version == "0.1.0"
 
     tools = await server.list_tools()
-    assert len(tools) == 27
+    assert len(tools) == 31
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.readOnlyHint is not None
@@ -284,6 +288,18 @@ class ContractBackend(FakeBackend):
             return {"scene_path": "res://main.tscn", "saved": True, "dirty": False}
         if method == "save_scene_as":
             return {"scene_path": values["path"], "saved": True, "dirty": False}
+        if method == "create_resource":
+            return {
+                "path": values["path"],
+                "resource_type": values["resource_type"],
+                "saved": True,
+            }
+        if method == "edit_resource":
+            return {
+                "path": values["path"],
+                "resource_type": "RectangleShape2D",
+                "saved": True,
+            }
         if method == "get_uid":
             return {"path": values["path"], "uid": "uid://contract"}
         return {"method": method}
@@ -301,6 +317,7 @@ async def test_all_tools_contract_through_client_session(
     (project / "scene.tscn").write_text(
         '[gd_scene format=3]\n[node name="Root" type="Node"]\n'
     )
+    (project / "existing.tres").write_text("[gd_resource]")
 
     async def detect(binary: str, *, timeout: float) -> GodotVersion:
         del timeout
@@ -345,12 +362,22 @@ async def test_all_tools_contract_through_client_session(
 
         await call("launch_editor")
         await call("run_project", {"headless": True})
+        await call(
+            "run_scene",
+            {
+                "scene": "scene.tscn",
+                "headless": True,
+                "quit_after": 1,
+                "args": ["foo"],
+            },
+        )
         game = manager.processes[f"game:{project}"]
         game.buffer.append(StreamName.STDOUT, "READY\n")
         await call("get_debug_output")
         await call("wait_for_output", {"pattern": "READY", "timeout": 1.0})
         await call("stop_project", {"target": "all"})
         await call("run_headless_check")
+        await call("run_script", {"script_path": "player.gd", "args": ["foo"]})
 
         await call("get_uid", {"path": "player.gd"})
         await call("update_project_uids", {"dry_run": True})
@@ -373,6 +400,18 @@ async def test_all_tools_contract_through_client_session(
         await call("save_scene_as", {"path": "other.tscn"})
         await call("open_scene", {"path": "scene.tscn", "discard": True})
         await call("reload_scene", {"discard": True})
+        await call(
+            "create_resource",
+            {
+                "path": "new.tres",
+                "resource_type": "RectangleShape2D",
+                "properties": {"size": {"type": "Vector2", "value": [4, 6]}},
+            },
+        )
+        await call(
+            "edit_resource",
+            {"path": "existing.tres", "properties": {"resource_name": "Edited"}},
+        )
 
     assert called == {tool.name for tool in await server.list_tools()}
 

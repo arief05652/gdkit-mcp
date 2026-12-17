@@ -23,9 +23,11 @@ from .project import ProjectService, resolve_root
 from .results import (
     AddNodeResult,
     AttachScriptResult,
+    CreateResourceResult,
     CreateSceneResult,
     DebugOutputResult,
     EditFileResult,
+    EditResourceResult,
     GetUidResult,
     GodotStatusResult,
     HeadlessCheckResult,
@@ -37,6 +39,7 @@ from .results import (
     ReadFileResult,
     ReloadSceneResult,
     RemoveNodeResult,
+    RunScriptResult,
     SaveSceneAsResult,
     SaveSceneResult,
     SceneTreeResult,
@@ -392,11 +395,51 @@ def create_server(
     async def run_project(
         project_path: str | None = None,
         headless: bool = False,
+        scene: str | None = None,
+        quit_after: int | None = None,
+        args: list[str] | None = None,
     ) -> ProcessStartResult:
         try:
             return cast(
                 ProcessStartResult,
-                await process_service.run_project(project_path, headless=headless),
+                await process_service.run_project(
+                    project_path,
+                    headless=headless,
+                    scene=scene,
+                    quit_after=quit_after,
+                    args=args,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="run_scene",
+        description="Run a specific scene with optional headless mode, quit-after, and user args.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
+    )
+    async def run_scene(
+        scene: str,
+        project_path: str | None = None,
+        headless: bool = False,
+        quit_after: int | None = None,
+        args: list[str] | None = None,
+    ) -> ProcessStartResult:
+        try:
+            return cast(
+                ProcessStartResult,
+                await process_service.run_scene(
+                    scene,
+                    project_path,
+                    headless=headless,
+                    quit_after=quit_after,
+                    args=args,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -658,6 +701,35 @@ def create_server(
             raise _tool_error(exc) from exc
 
     @server.tool(
+        name="run_script",
+        description="Run a GDScript file once in headless Godot and return stdout/stderr.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
+    )
+    async def run_script(
+        script_path: str,
+        project_path: str | None = None,
+        args: list[str] | None = None,
+        timeout: float | None = None,
+    ) -> RunScriptResult:
+        try:
+            return cast(
+                RunScriptResult,
+                await process_service.run_script(
+                    script_path,
+                    project_path,
+                    args=args,
+                    timeout=timeout,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
         name="get_uid",
         description="Return the Godot 4.4+ resource UID for a project file.",
         annotations=_annotations(
@@ -879,6 +951,58 @@ def create_server(
             return cast(
                 AttachScriptResult,
                 await service.attach_script(node_path, script_path, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_resource",
+        description="Create a Godot resource file with typed properties.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def create_resource(
+        path: str,
+        resource_type: str,
+        project_path: str | None = None,
+        properties: dict[str, object] | None = None,
+        overwrite: bool = False,
+    ) -> CreateResourceResult:
+        try:
+            return cast(
+                CreateResourceResult,
+                await service.create_resource(
+                    path,
+                    resource_type,
+                    project_path,
+                    properties=properties,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="edit_resource",
+        description="Load a resource file, set typed properties, and save it.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def edit_resource(
+        path: str,
+        properties: dict[str, object],
+        project_path: str | None = None,
+    ) -> EditResourceResult:
+        try:
+            return cast(
+                EditResourceResult,
+                await service.edit_resource(path, properties, project_path),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc

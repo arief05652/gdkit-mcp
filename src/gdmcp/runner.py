@@ -1,5 +1,6 @@
 import asyncio
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,7 @@ from .project import require_project_root, resolve_root, walk_project_files
 
 ProcessKind = Literal["game", "editor"]
 _CHECK_EXTENSIONS = frozenset({".gd"})
+_SCENE_EXTENSIONS = frozenset({".tscn", ".scn"})
 
 
 def _invalid(message: str, hint: str | None = None) -> GdmcpError:
@@ -35,6 +37,54 @@ def _validate_kind(value: object, *, allow_all: bool = False) -> str:
     if not isinstance(value, str) or value not in allowed:
         raise _invalid(f"process must be one of: {', '.join(allowed)}")
     return value
+
+
+def _validate_quit_after(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise _invalid("quit_after must be a positive integer or null")
+    return value
+
+
+def _validate_user_args(value: Sequence[str] | None) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise _invalid("args must be a list of strings or null")
+    result: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise _invalid(f"args[{index}] must be a string")
+        if "\x00" in item:
+            raise _invalid(f"args[{index}] must not contain NUL characters")
+        result.append(item)
+    return result
+
+
+def _resolve_scene_arg(root: Path, scene: object) -> str:
+    if not isinstance(scene, str) or not scene:
+        raise _invalid("scene must be a non-empty string")
+    resolved = resolve_project_path(
+        root,
+        scene,
+        must_exist=False,
+        expect="file",
+        deny_godot_dir=True,
+    )
+    if resolved.suffix.lower() not in _SCENE_EXTENSIONS:
+        allowed = ", ".join(sorted(_SCENE_EXTENSIONS))
+        raise _invalid(
+            f"Unsupported scene extension: {resolved.suffix or '<none>'}",
+            hint=f"Allowed extensions: {allowed}.",
+        )
+    if not resolved.exists():
+        raise GdmcpError(
+            ErrorCode.NOT_FOUND,
+            f"Path not found: {scene}",
+            hint="Check the scene path and try again.",
+        )
+    return to_res_path(root, resolved)
 
 
 class ProcessService:
@@ -93,18 +143,31 @@ class ProcessService:
         project_path: str | None = None,
         *,
         headless: bool = False,
+        scene: str | None = None,
+        quit_after: int | None = None,
+        args: Sequence[str] | None = None,
     ) -> JsonObject:
         if not isinstance(headless, bool):
             raise _invalid("headless must be a boolean")
         root = require_project_root(resolve_root(self._settings, project_path))
+        scene_path = None if scene is None else _resolve_scene_arg(root, scene)
+        quit_value = _validate_quit_after(quit_after)
+        user_args = _validate_user_args(args)
         binary, version = await self._binary()
-        args = [binary]
+        command = [binary]
         if headless:
-            args.append("--headless")
-        args.extend(["--path", str(root)])
+            command.append("--headless")
+        command.extend(["--path", str(root)])
+        if quit_value is not None:
+            command.extend(["--quit-after", str(quit_value)])
+        if scene_path is not None:
+            command.append(scene_path)
+        if user_args:
+            command.append("--")
+            command.extend(user_args)
         process = await self._processes.start(
             self._key(root, "game"),
-            args,
+            command,
             cwd=root,
         )
         return {
@@ -115,6 +178,87 @@ class ProcessService:
             "binary": binary,
             "godot_version": version,
             "headless": headless,
+        }
+
+    async def run_scene(
+        self,
+        scene: str,
+        project_path: str | None = None,
+        *,
+        headless: bool = False,
+        quit_after: int | None = None,
+        args: Sequence[str] | None = None,
+    ) -> JsonObject:
+        if not isinstance(scene, str) or not scene:
+            raise _invalid("scene must be a non-empty string")
+        return await self.run_project(
+            project_path,
+            headless=headless,
+            scene=scene,
+            quit_after=quit_after,
+            args=args,
+        )
+
+    async def run_script(
+        self,
+        script_path: str,
+        project_path: str | None = None,
+        *,
+        args: Sequence[str] | None = None,
+        timeout: float | None = None,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        if not isinstance(script_path, str) or not script_path:
+            raise _invalid("script_path must be a non-empty string")
+        resolved = resolve_project_path(
+            root,
+            script_path,
+            must_exist=True,
+            expect="file",
+            deny_godot_dir=True,
+        )
+        suffix = resolved.suffix.lower()
+        if suffix == ".cs":
+            raise GdmcpError(
+                ErrorCode.UNSUPPORTED_LANGUAGE,
+                "C# scripts are not supported",
+                hint="Only GDScript (.gd) files are supported.",
+            )
+        if suffix != ".gd":
+            raise _invalid(
+                f"Unsupported script extension: {suffix or '<none>'}",
+                hint="Only GDScript (.gd) files are supported.",
+            )
+        user_args = _validate_user_args(args)
+        script_timeout = _validate_timeout(timeout, self._settings.request_timeout)
+        binary, version = await self._binary()
+        res_script = to_res_path(root, resolved)
+        command = [
+            binary,
+            "--headless",
+            "--path",
+            str(root),
+            "--script",
+            res_script,
+        ]
+        if user_args:
+            command.append("--")
+            command.extend(user_args)
+        result = await run_command(
+            command,
+            timeout=script_timeout,
+            cwd=root,
+            max_output_bytes=self._settings.max_output_bytes,
+            max_output_lines=self._settings.max_output_lines,
+            grace=self._settings.kill_grace,
+        )
+        return {
+            "ok": result.returncode == 0,
+            "returncode": result.returncode,
+            "script_path": res_script,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "godot_version": version,
         }
 
     async def stop_project(

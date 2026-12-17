@@ -55,6 +55,15 @@ class StopProjectResult(TypedDict):
     stopped: list[JsonObject]
 
 
+class RunScriptResult(TypedDict):
+    ok: bool
+    returncode: int
+    script_path: str
+    stdout: str
+    stderr: str
+    godot_version: str
+
+
 class DebugOutputResult(TypedDict):
     entries: list[JsonObject]
     cursor: int
@@ -204,3 +213,15 @@ class SaveSceneAsResult(TypedDict):
     scene_path: str
     saved: bool
     dirty: bool
+
+
+class CreateResourceResult(TypedDict):
+    path: str
+    resource_type: str
+    saved: bool
+
+
+class EditResourceResult(TypedDict):
+    path: str
+    resource_type: str
+    saved: bool

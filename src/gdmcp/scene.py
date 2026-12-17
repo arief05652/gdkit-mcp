@@ -10,6 +10,7 @@ from .paths import resolve_project_path, resolve_project_root, to_res_path
 from .properties import parse_properties, parse_property_value
 
 SCENE_EXTENSIONS = frozenset({".tscn", ".scn"})
+EDITABLE_RESOURCE_EXTENSIONS = frozenset({".tres", ".res", ".theme", ".material"})
 _ALLOWED_NODE_SPEC_KEYS = frozenset({"parent", "name", "type", "properties"})
 _BAD_NODE_NAME_CHARS = frozenset({"/", "\\", ":", "@", '"', "%", "\n", "\r", "\t"})
 
@@ -106,6 +107,36 @@ class SceneService:
             raise _invalid(
                 f"Scene already exists: {path}",
                 hint="Use open_scene or pass overwrite=true.",
+            )
+        return resolved, to_res_path(root, resolved)
+
+    def _resource_path(
+        self,
+        root: Path,
+        path: object,
+        *,
+        must_exist: bool,
+    ) -> tuple[Path, str]:
+        if not isinstance(path, str) or not path:
+            raise _invalid("Resource path must be a non-empty string")
+        resolved = resolve_project_path(
+            root,
+            path,
+            must_exist=False,
+            expect="file",
+            deny_godot_dir=True,
+        )
+        if resolved.suffix.lower() not in EDITABLE_RESOURCE_EXTENSIONS:
+            allowed = ", ".join(sorted(EDITABLE_RESOURCE_EXTENSIONS))
+            raise _invalid(
+                f"Unsupported resource extension: {resolved.suffix or '<none>'}",
+                hint=f"Allowed extensions: {allowed}.",
+            )
+        if must_exist and not resolved.exists():
+            raise GdmcpError(
+                ErrorCode.NOT_FOUND,
+                f"Path not found: {path}",
+                hint="Check the path and try again.",
             )
         return resolved, to_res_path(root, resolved)
 
@@ -316,3 +347,48 @@ class SceneService:
         self._ensure_parent(resolved)
         params: JsonObject = {"path": res_path, "overwrite": overwrite}
         return await self._manager.request(root, "save_scene_as", params)
+
+    async def create_resource(
+        self,
+        path: str,
+        resource_type: str,
+        project_path: str | None = None,
+        *,
+        properties: Mapping[str, object] | None = None,
+        overwrite: bool = False,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(resource_type, str) or not resource_type.strip():
+            raise _invalid("resource_type must be a non-empty string")
+        if not isinstance(overwrite, bool):
+            raise _invalid("overwrite must be a boolean")
+        if properties is not None and not isinstance(properties, Mapping):
+            raise _invalid("properties must be an object")
+        resolved, res_path = self._resource_path(root, path, must_exist=False)
+        parsed = (
+            parse_properties(properties, project_root=root)
+            if properties is not None
+            else {}
+        )
+        self._ensure_parent(resolved)
+        params: JsonObject = {
+            "path": res_path,
+            "resource_type": resource_type.strip(),
+            "properties": parsed,
+            "overwrite": overwrite,
+        }
+        return await self._manager.request(root, "create_resource", params)
+
+    async def edit_resource(
+        self,
+        path: str,
+        properties: Mapping[str, object],
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(properties, Mapping):
+            raise _invalid("properties must be an object")
+        _, res_path = self._resource_path(root, path, must_exist=True)
+        parsed = parse_properties(properties, project_root=root)
+        params: JsonObject = {"path": res_path, "properties": parsed}
+        return await self._manager.request(root, "edit_resource", params)

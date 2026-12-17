@@ -188,11 +188,12 @@ async def test_list_resources(project: Path, service: FileService) -> None:
     paths = {item["path"]: item["kind"] for item in resources if isinstance(item, dict)}
     assert paths == {
         "res://data.tres": "resource",
+        "res://icon.png": "image",
         "res://main.tscn": "scene",
         "res://player.gd": "script",
         "res://shader.gdshader": "shader",
     }
-    assert result["count"] == 4
+    assert result["count"] == 5
     assert result["truncated"] is False
 
     limited = await service.list_resources(max_results=2)

@@ -126,7 +126,9 @@ def test_resource(project: Path) -> None:
     assert parse_property_value(
         {"type": "Resource", "path": "assets/shader.gdshader"}, project_root=project
     ) == {"type": "Resource", "path": "res://assets/shader.gdshader"}
-    assert_invalid({"type": "Resource", "path": "res://script.gd"}, project)
+    assert parse_property_value(
+        {"type": "Resource", "path": "res://script.gd"}, project_root=project
+    ) == {"type": "Resource", "path": "res://script.gd"}
     assert_invalid({"type": "Resource", "path": "res://.godot/x.tres"}, project)
     assert_invalid({"type": "Resource", "path": "res://assets/icon.tres"})
     for path in ("/etc/passwd", "res://../outside.tres"):
@@ -175,3 +177,121 @@ def test_depth_limit() -> None:
     for _ in range(MAX_DEPTH + 1):
         value = [value]
     assert_invalid(value)
+
+
+def test_extended_geometry_types() -> None:
+    assert parse_property_value({"type": "Rect2", "value": [1, 2, 3, 4]}) == {
+        "type": "Rect2",
+        "value": [1.0, 2.0, 3.0, 4.0],
+    }
+    assert parse_property_value({"type": "Rect2i", "value": [1, 2, 3, 4]}) == {
+        "type": "Rect2i",
+        "value": [1, 2, 3, 4],
+    }
+    assert parse_property_value({"type": "Transform2D", "value": [1, 0, 0, 1, 2, 3]}) == {
+        "type": "Transform2D",
+        "value": [1.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+    }
+    assert parse_property_value({"type": "Basis", "value": [1, 0, 0, 0, 1, 0, 0, 0, 1]}) == {
+        "type": "Basis",
+        "value": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    }
+    assert parse_property_value({"type": "Transform3D", "value": list(range(12))}) == {
+        "type": "Transform3D",
+        "value": [float(value) for value in range(12)],
+    }
+    assert parse_property_value({"type": "Quaternion", "value": [0, 0, 0, 1]}) == {
+        "type": "Quaternion",
+        "value": [0.0, 0.0, 0.0, 1.0],
+    }
+    assert parse_property_value({"type": "Plane", "value": [0, 1, 0, 2]}) == {
+        "type": "Plane",
+        "value": [0.0, 1.0, 0.0, 2.0],
+    }
+    assert parse_property_value({"type": "AABB", "value": [1, 2, 3, 4, 5, 6]}) == {
+        "type": "AABB",
+        "value": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    }
+    assert parse_property_value({"type": "Projection", "value": list(range(16))}) == {
+        "type": "Projection",
+        "value": [float(value) for value in range(16)],
+    }
+    assert_invalid({"type": "Transform2D", "value": [1, 2]})
+    assert_invalid({"type": "Rect2i", "value": [1, 2, 3, 4.5]})
+
+
+def test_packed_arrays() -> None:
+    assert parse_property_value({"type": "PackedByteArray", "value": [0, 255]}) == {
+        "type": "PackedByteArray",
+        "value": [0, 255],
+    }
+    assert parse_property_value({"type": "PackedInt32Array", "value": [-1, 2]}) == {
+        "type": "PackedInt32Array",
+        "value": [-1, 2],
+    }
+    assert parse_property_value({"type": "PackedInt64Array", "value": [2**40]}) == {
+        "type": "PackedInt64Array",
+        "value": [2**40],
+    }
+    assert parse_property_value({"type": "PackedFloat32Array", "value": [1, 2.5]}) == {
+        "type": "PackedFloat32Array",
+        "value": [1.0, 2.5],
+    }
+    assert parse_property_value({"type": "PackedFloat64Array", "value": [3]}) == {
+        "type": "PackedFloat64Array",
+        "value": [3.0],
+    }
+    assert parse_property_value({"type": "PackedStringArray", "value": ["a", "b"]}) == {
+        "type": "PackedStringArray",
+        "value": ["a", "b"],
+    }
+    assert parse_property_value(
+        {"type": "PackedVector2Array", "value": [[1, 2], [3, 4]]}
+    ) == {"type": "PackedVector2Array", "value": [[1.0, 2.0], [3.0, 4.0]]}
+    assert parse_property_value(
+        {"type": "PackedVector3Array", "value": [[1, 2, 3]]}
+    ) == {"type": "PackedVector3Array", "value": [[1.0, 2.0, 3.0]]}
+    assert parse_property_value(
+        {"type": "PackedVector4Array", "value": [[1, 2, 3, 4]]}
+    ) == {"type": "PackedVector4Array", "value": [[1.0, 2.0, 3.0, 4.0]]}
+    assert parse_property_value(
+        {"type": "PackedColorArray", "value": [[1, 0.5, 0]]}
+    ) == {"type": "PackedColorArray", "value": [[1.0, 0.5, 0.0, 1.0]]}
+    assert_invalid({"type": "PackedByteArray", "value": [256]})
+    assert_invalid({"type": "PackedByteArray", "value": [-1]})
+    assert_invalid({"type": "PackedInt32Array", "value": [1.5]})
+    assert_invalid({"type": "PackedVector2Array", "value": [[1]]})
+    assert_invalid({"type": "PackedStringArray", "value": [1]})
+
+
+def test_typed_array_and_inline_resource(project: Path) -> None:
+    assert parse_property_value(
+        {
+            "type": "Array",
+            "element_type": "Vector2",
+            "value": [{"type": "Vector2", "value": [1, 2]}],
+        }
+    ) == {
+        "type": "Array",
+        "element_type": "Vector2",
+        "value": [{"type": "Vector2", "value": [1.0, 2.0]}],
+    }
+    assert parse_property_value(
+        {
+            "type": "Resource",
+            "resource_type": "RectangleShape2D",
+            "properties": {"size": {"type": "Vector2", "value": [4, 6]}},
+        },
+        project_root=project,
+    ) == {
+        "type": "Resource",
+        "resource_type": "RectangleShape2D",
+        "properties": {"size": {"type": "Vector2", "value": [4.0, 6.0]}},
+    }
+    assert_invalid({"type": "Array", "element_type": "", "value": []})
+    assert_invalid({"type": "Resource", "properties": {}}, project)
+    assert_invalid({"type": "Resource", "resource_type": "", "properties": {}}, project)
+    assert_invalid(
+        {"type": "Resource", "resource_type": "RectangleShape2D", "properties": []},
+        project,
+    )
