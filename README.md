@@ -24,6 +24,30 @@ Environment variables:
 
 See [godot-mcp-audit.md](godot-mcp-audit.md) for the problems this project replaces and [PROGRESS.md](PROGRESS.md) for the current plan and status.
 
+## Scene tools (Phase 2)
+
+Run the MCP server over stdio:
+
+```bash
+GDMCP_PROJECT=/path/to/godot-project GODOT_BIN=/path/to/godot uv run gdmcp
+```
+
+Tools:
+
+- `get_scene_tree`: inspect the working-copy tree, node paths, scripts, and properties.
+- `create_scene`, `open_scene`, `reload_scene`: manage the active working copy.
+- `add_node`: add a batch of nodes with typed properties.
+- `set_node_property`, `remove_node`, `attach_script`: edit the working copy.
+- `save_scene`, `save_scene_as`: persist the working copy to disk.
+
+Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project.
+
+Integration tests use `GODOT_BIN` when available and skip otherwise:
+
+```bash
+GODOT_BIN=/path/to/godot uv run pytest -q tests/test_daemon_integration.py
+```
+
 ## Setup
 
 ```bash

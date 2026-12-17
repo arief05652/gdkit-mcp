@@ -17,6 +17,9 @@ dependencies = [
     "pydantic>=2.7,<3",
 ]
 
+[project.scripts]
+gdmcp = "gdmcp.server:main"
+
 [dependency-groups]
 dev = [
     "mypy>=1.11",

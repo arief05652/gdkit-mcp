@@ -1,0 +1,177 @@
+import asyncio
+import os
+import shutil
+import signal
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+
+from gdmcp.config import Settings
+from gdmcp.daemon import DaemonManager
+from gdmcp.errors import ErrorCode, GdmcpError
+from gdmcp.scene import SceneService
+
+
+def _find_godot() -> str | None:
+    configured = os.environ.get("GODOT_BIN", "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+        found = shutil.which(configured)
+        if found is not None:
+            return found
+    for name in ("godot", "godot4"):
+        found = shutil.which(name)
+        if found is not None:
+            return found
+    return None
+
+
+GODOT_BIN = _find_godot()
+requires_godot = pytest.mark.skipif(GODOT_BIN is None, reason="Godot binary not available")
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "project.godot").write_text(
+        'config_version=5\n\n[application]\nconfig/name="GdmcpTest"\n'
+    )
+    return root.resolve()
+
+
+@pytest.fixture
+def settings(project: Path) -> Settings:
+    return Settings(
+        project_path=project,
+        godot_bin=GODOT_BIN,
+        request_timeout=20.0,
+        kill_grace=0.5,
+    )
+
+
+@pytest.fixture
+async def manager(settings: Settings) -> AsyncIterator[DaemonManager]:
+    instance = DaemonManager(settings)
+    try:
+        yield instance
+    finally:
+        await instance.close()
+
+
+@requires_godot
+async def test_scene_workflow(project: Path, settings: Settings, manager: DaemonManager) -> None:
+    service = SceneService(settings, manager)
+    created = await service.create_scene(
+        "scenes/main.tscn",
+        root_name="Main",
+        root_type="Node2D",
+    )
+    assert created["scene_path"] == "res://scenes/main.tscn"
+    assert (project / "scenes" / "main.tscn").is_file()
+
+    added = await service.add_node(
+        [
+            {
+                "name": "Player",
+                "type": "Node2D",
+                "properties": {"position": {"type": "Vector2", "value": [10, 20]}},
+            },
+            {
+                "parent": "Player",
+                "name": "Sprite",
+                "type": "Sprite2D",
+                "properties": {"modulate": {"type": "Color", "value": [1, 0.5, 0.25]}},
+            },
+        ]
+    )
+    assert added["nodes"] == ["Player", "Player/Sprite"]
+
+    tree = await service.get_scene_tree()
+    root = tree["root"]
+    assert isinstance(root, dict)
+    assert root["name"] == "Main"
+    children = root["children"]
+    assert isinstance(children, list)
+    player = children[0]
+    assert isinstance(player, dict)
+    assert player["path"] == "Player"
+    player_props = player["properties"]
+    assert isinstance(player_props, dict)
+    assert player_props["position"] == {"type": "Vector2", "value": [10.0, 20.0]}
+
+    (project / "player.gd").write_text(
+        "extends Node2D\n\n@export var speed: float = 300.0\n"
+    )
+    attached = await service.attach_script("Player", "player.gd")
+    assert attached["script_path"] == "res://player.gd"
+
+    updated = await service.set_node_property("Player", "speed", 450)
+    assert updated["value"] == 450.0
+    await service.set_node_property("Player", "position", {"type": "Vector2", "value": [5, 6]})
+    await service.save_scene()
+
+    saved_text = (project / "scenes" / "main.tscn").read_text()
+    assert "Player" in saved_text
+    assert "res://player.gd" in saved_text
+
+    await service.reload_scene()
+    reloaded = await service.get_scene_tree()
+    reloaded_root = reloaded["root"]
+    assert isinstance(reloaded_root, dict)
+    reloaded_player = reloaded_root["children"][0]
+    assert isinstance(reloaded_player, dict)
+    assert reloaded_player["script"] == "res://player.gd"
+    reloaded_props = reloaded_player["properties"]
+    assert isinstance(reloaded_props, dict)
+    assert reloaded_props["position"] == {"type": "Vector2", "value": [5.0, 6.0]}
+
+    removed = await service.remove_node("Player/Sprite")
+    assert removed["removed"] == "Player/Sprite"
+    saved_as = await service.save_scene_as("scenes/other.tscn")
+    assert saved_as["scene_path"] == "res://scenes/other.tscn"
+    assert (project / "scenes" / "other.tscn").is_file()
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.set_node_property("Player", "not_a_property", 1)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@requires_godot
+async def test_daemon_restarts_after_crash(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    daemon = await manager.get(project)
+    old_pid = daemon.pid
+    assert old_pid is not None
+    os.kill(old_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    await asyncio.sleep(0.2)
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree()
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert daemon.pid is not None
+    assert daemon.pid != old_pid
+
+    reopened = await service.open_scene("main.tscn")
+    assert reopened["scene_path"] == "res://main.tscn"
+
+
+@requires_godot
+async def test_project_lock_blocks_second_daemon(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    second = DaemonManager(settings)
+    try:
+        with pytest.raises(GdmcpError) as exc:
+            await second.request(project, "hello")
+        assert exc.value.code is ErrorCode.DAEMON_UNAVAILABLE
+    finally:
+        await second.close()

@@ -10,6 +10,7 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "not_found"
     UNSUPPORTED_VERSION = "unsupported_version"
     UNSUPPORTED_LANGUAGE = "unsupported_language"
+    UNAUTHORIZED = "unauthorized"
     DAEMON_UNAVAILABLE = "daemon_unavailable"
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
