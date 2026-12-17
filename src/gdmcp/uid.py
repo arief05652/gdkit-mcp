@@ -220,6 +220,14 @@ class UidService:
                 "count": len(before),
                 "truncated": scan_truncated,
                 "godot_version": version.display,
+                "ok": None,
+                "returncode": None,
+                "missing_uids_before": None,
+                "missing_uids_after": None,
+                "updated": None,
+                "updated_count": None,
+                "stdout": None,
+                "stderr": None,
             }
         await report_progress(progress, 2, 4, "Assigning resource UIDs")
         uids = _generate_uids(len(embedded), existing)
@@ -243,6 +251,8 @@ class UidService:
             "ok": result.returncode == 0,
             "returncode": result.returncode,
             "project_path": str(root),
+            "missing_uids": None,
+            "count": None,
             "missing_uids_before": _json_list(before),
             "missing_uids_after": _json_list(after),
             "updated": _json_list(updated),

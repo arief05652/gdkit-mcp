@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 0-4 selesai. Semua tool, test, CI, dan dokumentasi siap.
+Status: Fase 0-4 selesai. Perbaikan bug prioritas tinggi (Fase 1 feedback) selesai.
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -75,6 +75,19 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows, plus integration test Godot 4.3 dan 4.8 di semua OS (workflow siap, menunggu run GitHub pertama)
 - [x] Dokumentasi penggunaan dan konfigurasi MCP client
 - [x] Build wheel memuat `daemon.gd` dan `py.typed`
+
+## Perbaikan Bug (feedback Flappy Bird)
+
+### Fase 1: Bug kritis
+
+- [x] Perbaiki schema output: field opsional memakai `X | None`, pisah `WaitForOutputResult`, dan semua key wajib diisi eksplisit (`godot_status`, `get_debug_output`, `wait_for_output`, `update_project_uids`, `launch_editor`, `run_project`)
+- [x] Contract test semua 27 tool lewat `create_connected_server_and_client_session`, termasuk validasi `structuredContent`
+- [x] `atomic_write_text` mempertahankan mode file lama dan file baru mengikuti umask (`0o666 & ~umask`)
+- [x] `_decode_value` di daemon dan parser Python hanya menganggap dict sebagai typed wrapper jika `type` ada di daftar tipe dikenal; dict biasa seperti `{"type": "enemy"}` tetap dictionary
+- [x] Proteksi dirty: `create_scene`, `open_scene`, `reload_scene` menolak working copy kotor kecuali `discard=true`; semua response mutasi menyertakan `dirty`
+- [x] `_apply_properties` memvalidasi tipe hasil set dan menolak perubahan `name` langsung lewat `set_node_property`
+- [x] `attach_script` memvalidasi script bisa di-load, `can_instantiate()`, dan kompatibel dengan node
+- [x] Test unit dan integration untuk mode file, typed dict, dirty/discard, dan script invalid
 
 ## Di luar scope
 

@@ -7,6 +7,20 @@ const RECOVERY_SCENE: String = "res://.godot/gdmcp/recovery.scn"
 const RECOVERY_META: String = "res://.godot/gdmcp/recovery.json"
 const SCENE_EXTENSIONS: Array[String] = ["tscn", "scn"]
 const RESOURCE_EXTENSIONS: Array[String] = ["tres", "res", "theme", "material", "gdshader", "shader"]
+const TYPED_VALUE_NAMES: Array[String] = [
+	"Vector2",
+	"Vector2i",
+	"Vector3",
+	"Vector3i",
+	"Vector4",
+	"Vector4i",
+	"Color",
+	"NodePath",
+	"StringName",
+	"Array",
+	"Dictionary",
+	"Resource",
+]
 const INTERNAL_PROPERTIES: Array[String] = [
 	"name",
 	"owner",
@@ -208,7 +222,7 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 		"open_scene":
 			return _handle_open_scene(params)
 		"reload_scene":
-			return _handle_reload_scene()
+			return _handle_reload_scene(params)
 		"add_node":
 			return _handle_add_node(params)
 		"set_node_property":
@@ -274,6 +288,15 @@ func _validate_any_res_path(raw: Variant, label: String) -> Dictionary:
 func _require_scene() -> Dictionary:
 	if _root == null:
 		return _fail("invalid_argument", "No scene is open", "Call create_scene or open_scene first.")
+	return _ok({})
+
+
+func _dirty_guard(params: Dictionary) -> Dictionary:
+	var discard_raw: Variant = params.get("discard", false)
+	if typeof(discard_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "discard must be a boolean")
+	if _dirty and not bool(discard_raw):
+		return _fail("invalid_argument", "Current scene has unsaved changes", "Call save_scene or pass discard=true to discard unsaved edits.")
 	return _ok({})
 
 
@@ -565,7 +588,7 @@ func _serialize_value(value: Variant) -> Variant:
 func _decode_value(value: Variant) -> Dictionary:
 	if typeof(value) == TYPE_DICTIONARY:
 		var mapping: Dictionary = value
-		if mapping.has("type") and typeof(mapping["type"]) == TYPE_STRING:
+		if mapping.has("type") and typeof(mapping["type"]) == TYPE_STRING and TYPED_VALUE_NAMES.has(str(mapping["type"])):
 			return _decode_typed(mapping)
 		var out: Dictionary = {}
 		for key in mapping.keys():
@@ -712,11 +735,23 @@ func _coerce_for_property(prop_type: int, value: Variant) -> Variant:
 	return value
 
 
+func _types_compatible(expected: int, actual: int) -> bool:
+	if expected == actual:
+		return true
+	if expected == TYPE_STRING and actual == TYPE_STRING_NAME:
+		return true
+	if expected == TYPE_STRING_NAME and actual == TYPE_STRING:
+		return true
+	return false
+
+
 func _apply_properties(node: Node, properties: Dictionary) -> Dictionary:
 	for key in properties.keys():
 		if typeof(key) != TYPE_STRING or str(key).is_empty():
 			return _fail("invalid_argument", "Property names must be non-empty strings")
 		var prop_name: String = key
+		if prop_name == "name":
+			return _fail("invalid_argument", "Property 'name' cannot be set directly", "Set the name when adding a node.")
 		var info: Dictionary = _find_property(node, prop_name)
 		if info.is_empty():
 			return _fail("invalid_argument", "Unknown property: " + prop_name, "Use get_scene_tree to inspect property names.")
@@ -725,10 +760,16 @@ func _apply_properties(node: Node, properties: Dictionary) -> Dictionary:
 			return decoded
 		var value: Variant = _coerce_for_property(int(info.get("type", TYPE_NIL)), decoded.get("result", null))
 		node.set(prop_name, value)
+		var current: Variant = node.get(prop_name)
+		if not _types_compatible(typeof(value), typeof(current)):
+			return _fail("invalid_argument", "Failed to set property: " + prop_name, "Check the property type and value.")
 	return _ok({})
 
 
 func _handle_create_scene(params: Dictionary) -> Dictionary:
+	var guard: Dictionary = _dirty_guard(params)
+	if not guard.get("ok", false):
+		return guard
 	var validated: Dictionary = _validate_res_path(params.get("path", null), SCENE_EXTENSIONS, "scene")
 	if not validated.get("ok", false):
 		return validated
@@ -767,10 +808,14 @@ func _handle_create_scene(params: Dictionary) -> Dictionary:
 		"root_name": str(_root.name),
 		"root_type": root_type,
 		"saved": true,
+		"dirty": _dirty,
 	})
 
 
 func _handle_open_scene(params: Dictionary) -> Dictionary:
+	var guard: Dictionary = _dirty_guard(params)
+	if not guard.get("ok", false):
+		return guard
 	var validated: Dictionary = _validate_res_path(params.get("path", null), SCENE_EXTENSIONS, "scene")
 	if not validated.get("ok", false):
 		return validated
@@ -794,15 +839,18 @@ func _open_scene_path(path: String) -> Dictionary:
 	_scene_path = path
 	_dirty = false
 	_write_recovery()
-	return _ok({"scene_path": _scene_path})
+	return _ok({"scene_path": _scene_path, "dirty": _dirty})
 
 
-func _handle_reload_scene() -> Dictionary:
+func _handle_reload_scene(params: Dictionary) -> Dictionary:
 	var check: Dictionary = _require_scene()
 	if not check.get("ok", false):
 		return check
 	if _scene_path.is_empty():
 		return _fail("invalid_argument", "Current scene has no saved path", "Use save_scene_as first.")
+	var guard: Dictionary = _dirty_guard(params)
+	if not guard.get("ok", false):
+		return guard
 	return _open_scene_path(_scene_path)
 
 
@@ -863,7 +911,7 @@ func _handle_add_node(params: Dictionary) -> Dictionary:
 	var paths: Array = []
 	for node in added:
 		paths.append(_node_path(node))
-	return _ok({"nodes": paths})
+	return _ok({"nodes": paths, "dirty": _dirty})
 
 
 func _rollback_added(added: Array[Node]) -> void:
@@ -907,6 +955,7 @@ func _handle_set_node_property(params: Dictionary) -> Dictionary:
 		"node_path": node_path,
 		"name": str(prop_name),
 		"value": _serialize_value(node.get(str(prop_name))),
+		"dirty": _dirty,
 	})
 
 
@@ -926,7 +975,7 @@ func _handle_remove_node(params: Dictionary) -> Dictionary:
 	node.free()
 	_dirty = true
 	_write_recovery()
-	return _ok({"removed": node_path})
+	return _ok({"removed": node_path, "dirty": _dirty})
 
 
 func _handle_attach_script(params: Dictionary) -> Dictionary:
@@ -943,13 +992,18 @@ func _handle_attach_script(params: Dictionary) -> Dictionary:
 	var script_path: String = str(validated.get("result", ""))
 	if not FileAccess.file_exists(script_path):
 		return _fail("not_found", "Script not found: " + script_path)
-	var script_resource: Resource = load(script_path) as Resource
+	var script_resource: Resource = ResourceLoader.load(script_path, "", ResourceLoader.CACHE_MODE_REPLACE) as Resource
 	if script_resource == null or not (script_resource is GDScript):
 		return _fail("godot_error", "Failed to load GDScript: " + script_path)
-	node.set_script(script_resource as GDScript)
+	var script: GDScript = script_resource
+	if not script.can_instantiate():
+		return _fail("invalid_argument", "Script is not valid or cannot be instantiated: " + script_path, "Fix the script errors before attaching it.")
+	node.set_script(script)
+	if node.get_script() != script:
+		return _fail("invalid_argument", "Script is not compatible with node: " + node_path, "Check the script's extends base class.")
 	_dirty = true
 	_write_recovery()
-	return _ok({"node_path": node_path, "script_path": script_path})
+	return _ok({"node_path": node_path, "script_path": script_path, "dirty": _dirty})
 
 
 func _save_current() -> Dictionary:
@@ -978,7 +1032,7 @@ func _handle_save_scene() -> Dictionary:
 	var result: Dictionary = _save_current()
 	if not result.get("ok", false):
 		return result
-	return _ok({"scene_path": _scene_path, "saved": true})
+	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})
 
 
 func _handle_save_scene_as(params: Dictionary) -> Dictionary:
@@ -998,4 +1052,4 @@ func _handle_save_scene_as(params: Dictionary) -> Dictionary:
 	if not result.get("ok", false):
 		_scene_path = old_path
 		return result
-	return _ok({"scene_path": _scene_path, "saved": true})
+	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})

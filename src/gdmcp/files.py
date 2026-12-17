@@ -1,7 +1,8 @@
 import fnmatch
 import os
 import re
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 
 from .config import Settings
@@ -47,6 +48,18 @@ def _reject_csharp(path: Path, original: str) -> None:
         )
 
 
+def _create_temp_file(parent: Path, name: str) -> tuple[int, str]:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(10):
+        candidate = parent / f".{name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, 0o666)
+        except FileExistsError:
+            continue
+        return fd, str(candidate)
+    raise OSError("could not create temporary file")
+
+
 def atomic_write_text(resolved: Path, content: str) -> int:
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -58,13 +71,21 @@ def atomic_write_text(resolved: Path, content: str) -> int:
         ) from exc
     tmp_path: str | None = None
     try:
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=f".{resolved.name}.",
-            suffix=".tmp",
-            dir=str(resolved.parent),
-        )
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(content)
+        mode: int | None = None
+        if resolved.exists():
+            mode = stat.S_IMODE(resolved.stat().st_mode)
+        fd, tmp_path = _create_temp_file(resolved.parent, resolved.name)
+        try:
+            if mode is not None:
+                os.chmod(tmp_path, mode)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(content)
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
         os.replace(tmp_path, resolved)
         tmp_path = None
     except OSError as exc:

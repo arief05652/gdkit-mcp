@@ -141,8 +141,11 @@ class SceneService:
         root_name: str | None = None,
         root_type: str = "Node",
         overwrite: bool = False,
+        discard: bool = False,
     ) -> JsonObject:
         root = self._root(project_path)
+        if not isinstance(discard, bool):
+            raise _invalid("discard must be a boolean")
         resolved, res_path = self._scene_path(
             root,
             path,
@@ -153,20 +156,40 @@ class SceneService:
             "path": res_path,
             "root_type": _validate_node_type(root_type),
             "overwrite": overwrite,
+            "discard": discard,
         }
         if root_name is not None:
             params["root_name"] = _validate_node_name(root_name)
         self._ensure_parent(resolved)
         return await self._manager.request(root, "create_scene", params)
 
-    async def open_scene(self, path: str, project_path: str | None = None) -> JsonObject:
+    async def open_scene(
+        self,
+        path: str,
+        project_path: str | None = None,
+        *,
+        discard: bool = False,
+    ) -> JsonObject:
         root = self._root(project_path)
+        if not isinstance(discard, bool):
+            raise _invalid("discard must be a boolean")
         _, res_path = self._scene_path(root, path, must_exist=True, overwrite=False)
-        return await self._manager.request(root, "open_scene", {"path": res_path})
+        return await self._manager.request(
+            root,
+            "open_scene",
+            {"path": res_path, "discard": discard},
+        )
 
-    async def reload_scene(self, project_path: str | None = None) -> JsonObject:
+    async def reload_scene(
+        self,
+        project_path: str | None = None,
+        *,
+        discard: bool = False,
+    ) -> JsonObject:
         root = self._root(project_path)
-        return await self._manager.request(root, "reload_scene", {})
+        if not isinstance(discard, bool):
+            raise _invalid("discard must be a boolean")
+        return await self._manager.request(root, "reload_scene", {"discard": discard})
 
     async def add_node(
         self,

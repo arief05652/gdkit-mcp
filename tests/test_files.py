@@ -1,3 +1,5 @@
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,26 @@ async def test_write_file_atomic_create_and_overwrite(
     with pytest.raises(GdmcpError) as exc:
         await service.write_file("nul.gd", "a\x00b")
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file mode bits")
+async def test_atomic_write_preserves_mode_and_uses_umask_for_new_files(
+    project: Path, service: FileService
+) -> None:
+    existing = project / "main.gd"
+    existing.write_text("extends Node\n")
+    existing.chmod(0o640)
+    await service.write_file("main.gd", "extends Node2D\n")
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o640
+
+    await service.edit_file("main.gd", "Node2D", "Node")
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o640
+
+    old_umask = os.umask(0)
+    os.umask(old_umask)
+    created = await service.write_file("new.gd", "extends Node\n")
+    assert created["created"] is True
+    assert stat.S_IMODE((project / "new.gd").stat().st_mode) == 0o666 & ~old_umask
 
 
 async def test_edit_file_unique_replace_all_and_crlf(

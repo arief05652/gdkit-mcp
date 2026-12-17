@@ -74,6 +74,7 @@ async def test_scene_workflow(project: Path, settings: Settings, manager: Daemon
         root_type="Node2D",
     )
     assert created["scene_path"] == "res://scenes/main.tscn"
+    assert created["dirty"] is False
     assert (project / "scenes" / "main.tscn").is_file()
 
     added = await service.add_node(
@@ -111,11 +112,14 @@ async def test_scene_workflow(project: Path, settings: Settings, manager: Daemon
     )
     attached = await service.attach_script("Player", "player.gd")
     assert attached["script_path"] == "res://player.gd"
+    assert attached["dirty"] is True
 
     updated = await service.set_node_property("Player", "speed", 450)
     assert updated["value"] == 450.0
+    assert updated["dirty"] is True
     await service.set_node_property("Player", "position", {"type": "Vector2", "value": [5, 6]})
-    await service.save_scene()
+    saved = await service.save_scene()
+    assert saved["dirty"] is False
 
     saved_text = (project / "scenes" / "main.tscn").read_text()
     assert "Player" in saved_text
@@ -141,6 +145,61 @@ async def test_scene_workflow(project: Path, settings: Settings, manager: Daemon
     with pytest.raises(GdmcpError) as exc:
         await service.set_node_property("Player", "not_a_property", 1)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+@requires_godot
+async def test_dirty_scene_guard_typed_dict_and_script_validation(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    added = await service.add_node([{"name": "Player", "type": "Node"}])
+    assert added["dirty"] is True
+    tree = await service.get_scene_tree()
+    assert tree["dirty"] is True
+
+    for call in (
+        lambda: service.create_scene("other.tscn"),
+        lambda: service.open_scene("main.tscn"),
+        lambda: service.reload_scene(),
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await call()
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+        assert "unsaved changes" in exc.value.message
+
+    opened = await service.open_scene("main.tscn", discard=True)
+    assert opened["dirty"] is False
+    assert (await service.get_scene_tree())["dirty"] is False
+
+    (project / "data.gd").write_text(
+        "extends Node\n\n@export var data: Dictionary = {}\n"
+    )
+    await service.add_node([{"name": "Data", "type": "Node"}])
+    await service.attach_script("Data", "data.gd")
+    updated = await service.set_node_property(
+        "Data", "data", {"type": "enemy", "hp": 3}
+    )
+    assert updated["dirty"] is True
+    assert updated["value"] == {
+        "type": "Dictionary",
+        "value": {"type": "enemy", "hp": 3},
+    }
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.set_node_property("Data", "name", "Renamed")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.set_node_property("Data", "data", "not a dictionary")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    (project / "broken.gd").write_text("extends Node\nfunc broken(:\n")
+    with pytest.raises(GdmcpError) as exc:
+        await service.attach_script("Data", "broken.gd")
+    assert exc.value.code in (ErrorCode.INVALID_ARGUMENT, ErrorCode.GODOT_ERROR)
+
+    reloaded = await service.reload_scene(discard=True)
+    assert reloaded["dirty"] is False
 
 
 @requires_godot

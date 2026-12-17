@@ -3,12 +3,12 @@ from typing import TypedDict
 from .json_types import JsonObject, JsonValue
 
 
-class GodotStatusResult(TypedDict, total=False):
+class GodotStatusResult(TypedDict):
     godot: JsonObject
     project_path: str | None
-    project_error: JsonObject
-    daemon: JsonObject
-    daemons: list[JsonObject]
+    project_error: JsonObject | None
+    daemon: JsonObject | None
+    daemons: list[JsonObject] | None
     processes: JsonObject | None
 
 
@@ -40,14 +40,14 @@ class ProjectInfoResult(TypedDict):
     cached: bool
 
 
-class ProcessStartResult(TypedDict, total=False):
+class ProcessStartResult(TypedDict):
     process: str
     pid: int
     running: bool
     project_path: str
     binary: str
     godot_version: str
-    headless: bool
+    headless: bool | None
 
 
 class StopProjectResult(TypedDict):
@@ -55,7 +55,7 @@ class StopProjectResult(TypedDict):
     stopped: list[JsonObject]
 
 
-class DebugOutputResult(TypedDict, total=False):
+class DebugOutputResult(TypedDict):
     entries: list[JsonObject]
     cursor: int
     dropped: bool
@@ -66,6 +66,9 @@ class DebugOutputResult(TypedDict, total=False):
     pid: int
     running: bool
     returncode: int | None
+
+
+class WaitForOutputResult(DebugOutputResult):
     matched: bool
     timed_out: bool
     process_exited: bool
@@ -109,7 +112,7 @@ class ListResourcesResult(TypedDict):
     scanned_entries: int
 
 
-class HeadlessCheckResult(TypedDict, total=False):
+class HeadlessCheckResult(TypedDict):
     ok: bool
     returncode: int
     script_path: str | None
@@ -127,21 +130,21 @@ class GetUidResult(TypedDict):
     godot_version: str
 
 
-class UpdateUidsResult(TypedDict, total=False):
+class UpdateUidsResult(TypedDict):
     dry_run: bool
     project_path: str
-    missing_uids: list[str]
-    count: int
+    missing_uids: list[str] | None
+    count: int | None
     truncated: bool
     godot_version: str
-    ok: bool
-    returncode: int
-    missing_uids_before: list[str]
-    missing_uids_after: list[str]
-    updated: list[str]
-    updated_count: int
-    stdout: str
-    stderr: str
+    ok: bool | None
+    returncode: int | None
+    missing_uids_before: list[str] | None
+    missing_uids_after: list[str] | None
+    updated: list[str] | None
+    updated_count: int | None
+    stdout: str | None
+    stderr: str | None
 
 
 class SceneTreeResult(TypedDict):
@@ -155,40 +158,49 @@ class CreateSceneResult(TypedDict):
     root_name: str
     root_type: str
     saved: bool
+    dirty: bool
 
 
 class OpenSceneResult(TypedDict):
     scene_path: str
+    dirty: bool
 
 
 class ReloadSceneResult(TypedDict):
     scene_path: str
+    dirty: bool
 
 
 class AddNodeResult(TypedDict):
     nodes: list[str]
+    dirty: bool
 
 
 class SetNodePropertyResult(TypedDict):
     node_path: str
     name: str
     value: JsonValue
+    dirty: bool
 
 
 class RemoveNodeResult(TypedDict):
     removed: str
+    dirty: bool
 
 
 class AttachScriptResult(TypedDict):
     node_path: str
     script_path: str
+    dirty: bool
 
 
 class SaveSceneResult(TypedDict):
     scene_path: str
     saved: bool
+    dirty: bool
 
 
 class SaveSceneAsResult(TypedDict):
     scene_path: str
     saved: bool
+    dirty: bool

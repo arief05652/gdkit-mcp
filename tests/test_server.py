@@ -11,6 +11,8 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from gdmcp.config import Settings
 from gdmcp.godot import GodotVersion
 from gdmcp.json_types import JsonObject
+from gdmcp.output import OutputBuffer, StreamName
+from gdmcp.process import CommandResult
 from gdmcp.server import create_server
 
 
@@ -111,10 +113,22 @@ async def test_godot_status_and_version(
     monkeypatch.setattr("gdmcp.server.detect_godot_version", detect)
     server = create_server(Settings(project_path=project), FakeBackend())
 
-    version_result = await server.call_tool("get_godot_version", {})
-    assert version_result
-    status_result = await server.call_tool("godot_status", {})
-    assert status_result
+    async with create_connected_server_and_client_session(server) as session:
+        version_result = await session.call_tool("get_godot_version", {})
+        assert version_result.isError is False
+        assert version_result.structuredContent is not None
+        assert version_result.structuredContent["major"] == 4
+
+        status_result = await session.call_tool("godot_status", {})
+        assert status_result.isError is False
+        status = status_result.structuredContent
+        assert status is not None
+        assert status["godot"]["available"] is True
+        assert status["project_path"] == str(project)
+        assert status["project_error"] is None
+        assert status["daemon"] is not None
+        assert status["daemons"] == []
+        assert status["processes"] is not None
 
 
 async def test_server_annotations_schemas_version_and_progress(
@@ -167,6 +181,200 @@ async def test_server_annotations_schemas_version_and_progress(
     assert structured["truncated"] is False
     assert progress_events == [(1.0, 1.0, "No GDScript files to check")]
 
+
+
+class ContractProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.buffer = OutputBuffer()
+        self._running = True
+        self.returncode: int | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def finish(self, code: int = 0) -> None:
+        self._running = False
+        self.returncode = code
+        self.buffer.close()
+
+    async def stop(self, *, grace: float = 0.0) -> int:
+        del grace
+        self.finish(0)
+        return 0
+
+
+class ContractManager:
+    def __init__(self) -> None:
+        self.processes: dict[str, ContractProcess] = {}
+        self.next_pid = 2000
+
+    async def start(
+        self,
+        name: str,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        env: object = None,
+    ) -> ContractProcess:
+        del args, cwd, env
+        process = ContractProcess(self.next_pid)
+        self.next_pid += 1
+        self.processes[name] = process
+        return process
+
+    def get(self, name: str) -> ContractProcess | None:
+        return self.processes.get(name)
+
+    async def stop_all(self, *, grace: float | None = None) -> None:
+        del grace
+        for process in self.processes.values():
+            if process.is_running:
+                await process.stop()
+
+
+class ContractBackend(FakeBackend):
+    async def request(
+        self,
+        project_root: Path,
+        method: str,
+        params: JsonObject | None = None,
+    ) -> JsonObject:
+        del project_root
+        values = params or {}
+        self.calls.append((method, values))
+        if method == "get_scene_tree":
+            return {
+                "scene_path": "res://main.tscn",
+                "dirty": False,
+                "root": {"name": "Main", "type": "Node", "path": ".", "children": []},
+            }
+        if method == "create_scene":
+            return {
+                "scene_path": values["path"],
+                "root_name": "Main",
+                "root_type": "Node",
+                "saved": True,
+                "dirty": False,
+            }
+        if method in ("open_scene", "reload_scene"):
+            return {
+                "scene_path": values.get("path", "res://main.tscn"),
+                "dirty": False,
+            }
+        if method == "add_node":
+            return {"nodes": ["Player"], "dirty": True}
+        if method == "set_node_property":
+            return {
+                "node_path": values["node_path"],
+                "name": values["name"],
+                "value": values["value"],
+                "dirty": True,
+            }
+        if method == "remove_node":
+            return {"removed": values["node_path"], "dirty": True}
+        if method == "attach_script":
+            return {
+                "node_path": values["node_path"],
+                "script_path": values["script_path"],
+                "dirty": True,
+            }
+        if method == "save_scene":
+            return {"scene_path": "res://main.tscn", "saved": True, "dirty": False}
+        if method == "save_scene_as":
+            return {"scene_path": values["path"], "saved": True, "dirty": False}
+        if method == "get_uid":
+            return {"path": values["path"], "uid": "uid://contract"}
+        return {"method": method}
+
+
+async def test_all_tools_contract_through_client_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "project.godot").write_text(
+        'config_version=5\n\n[application]\nconfig/name="Contract"\n'
+    )
+    (project / "player.gd").write_text("extends Node\n")
+    (project / "scene.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Root" type="Node"]\n'
+    )
+
+    async def detect(binary: str, *, timeout: float) -> GodotVersion:
+        del timeout
+        return GodotVersion(binary=binary, raw="4.8.stable", major=4, minor=8, patch=None)
+
+    monkeypatch.setattr("gdmcp.server.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.server.detect_godot_version", detect)
+    monkeypatch.setattr("gdmcp.runner.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.runner.detect_godot_version", detect)
+    monkeypatch.setattr("gdmcp.uid.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.uid.detect_godot_version", detect)
+    manager = ContractManager()
+    monkeypatch.setattr("gdmcp.runner.ProcessManager", lambda **kwargs: manager)
+
+    async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
+        del args, kwargs
+        return CommandResult(0, "out", "err")
+
+    monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
+    monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
+
+    server = create_server(Settings(project_path=project, kill_grace=0.1), ContractBackend())
+    called: set[str] = set()
+
+    async with create_connected_server_and_client_session(server) as session:
+        async def call(name: str, arguments: dict[str, object] | None = None) -> JsonObject:
+            called.add(name)
+            result = await session.call_tool(name, arguments or {})
+            assert result.isError is False, (name, result.content)
+            assert isinstance(result.structuredContent, dict), name
+            return result.structuredContent
+
+        await call("get_godot_version")
+        await call("godot_status")
+        await call("list_projects", {"root_path": str(tmp_path)})
+        await call("get_project_info")
+        await call("write_file", {"path": "notes.txt", "content": "hello\n"})
+        await call("read_file", {"path": "notes.txt"})
+        await call("edit_file", {"path": "notes.txt", "old_text": "hello", "new_text": "world"})
+        await call("search_project", {"query": "world"})
+        await call("list_resources")
+
+        await call("launch_editor")
+        await call("run_project", {"headless": True})
+        game = manager.processes[f"game:{project}"]
+        game.buffer.append(StreamName.STDOUT, "READY\n")
+        await call("get_debug_output")
+        await call("wait_for_output", {"pattern": "READY", "timeout": 1.0})
+        await call("stop_project", {"target": "all"})
+        await call("run_headless_check")
+
+        await call("get_uid", {"path": "player.gd"})
+        await call("update_project_uids", {"dry_run": True})
+        await call("update_project_uids", {"dry_run": False})
+
+        await call("create_scene", {"path": "main.tscn"})
+        await call("get_scene_tree")
+        await call("add_node", {"nodes": [{"name": "Player", "type": "Node"}]})
+        await call(
+            "set_node_property",
+            {
+                "node_path": "Player",
+                "name": "position",
+                "value": {"type": "Vector2", "value": [1, 2]},
+            },
+        )
+        await call("remove_node", {"node_path": "Player"})
+        await call("attach_script", {"node_path": "Player", "script_path": "player.gd"})
+        await call("save_scene")
+        await call("save_scene_as", {"path": "other.tscn"})
+        await call("open_scene", {"path": "scene.tscn", "discard": True})
+        await call("reload_scene", {"discard": True})
+
+    assert called == {tool.name for tool in await server.list_tools()}
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signal semantics")

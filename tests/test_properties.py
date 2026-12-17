@@ -148,11 +148,17 @@ def test_plain_res_string_is_not_loaded() -> None:
     assert parse_property_value("res://script.gd") == "res://script.gd"
 
 
-def test_unknown_type_and_bad_type_tag() -> None:
-    error = assert_invalid({"type": "Node3D", "value": 1})
-    assert "Vector2" in (error.hint or "")
-    assert_invalid({"type": 1, "value": 1})
-    assert_invalid({"type": "", "value": 1})
+def test_plain_dict_with_type_key_is_not_typed_wrapper() -> None:
+    assert parse_property_value({"type": "enemy", "hp": 3}) == {"type": "enemy", "hp": 3}
+    assert parse_property_value({"type": "Node3D", "value": 1}) == {
+        "type": "Node3D",
+        "value": 1,
+    }
+    assert parse_property_value({"type": 1, "value": 1}) == {"type": 1, "value": 1}
+    assert parse_property_value({"type": "", "value": 1}) == {"type": "", "value": 1}
+    assert parse_property_value(
+        {"type": "enemy", "position": {"type": "Vector2", "value": [1, 2]}}
+    ) == {"type": "enemy", "position": {"type": "Vector2", "value": [1.0, 2.0]}}
 
 
 def test_integer_and_float_limits() -> None:

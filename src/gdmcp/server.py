@@ -45,6 +45,7 @@ from .results import (
     StopProjectResult,
     UpdateUidsResult,
     VersionResult,
+    WaitForOutputResult,
     WriteFileResult,
 )
 from .runner import ProcessService
@@ -246,11 +247,17 @@ def create_server(
             }
         except GdmcpError as exc:
             godot = {"available": False, "error": exc.to_dict()}
-        result: GodotStatusResult = {"godot": godot}
+        result: GodotStatusResult = {
+            "godot": godot,
+            "project_path": None,
+            "project_error": None,
+            "daemon": None,
+            "daemons": None,
+            "processes": None,
+        }
         try:
             root = resolve_root(resolved_settings, project_path)
         except GdmcpError as exc:
-            result["project_path"] = None
             result["project_error"] = exc.to_dict()
             return result
         result["project_path"] = str(root)
@@ -460,10 +467,10 @@ def create_server(
         timeout: float | None = None,
         max_bytes: int | None = None,
         process: str = "game",
-    ) -> DebugOutputResult:
+    ) -> WaitForOutputResult:
         try:
             return cast(
-                DebugOutputResult,
+                WaitForOutputResult,
                 await process_service.wait_for_output(
                     project_path,
                     cursor=cursor,
@@ -732,6 +739,7 @@ def create_server(
         root_name: str | None = None,
         root_type: str = "Node",
         overwrite: bool = False,
+        discard: bool = False,
     ) -> CreateSceneResult:
         try:
             return cast(
@@ -742,6 +750,7 @@ def create_server(
                     root_name=root_name,
                     root_type=root_type,
                     overwrite=overwrite,
+                    discard=discard,
                 ),
             )
         except GdmcpError as exc:
@@ -749,36 +758,43 @@ def create_server(
 
     @server.tool(
         name="open_scene",
-        description="Load a scene from disk into the working copy, discarding unsaved edits.",
+        description="Load a scene from disk into the working copy; requires discard=true if dirty.",
         annotations=_annotations(
             read_only=False,
             destructive=True,
             idempotent=True,
         ),
     )
-    async def open_scene(path: str, project_path: str | None = None) -> OpenSceneResult:
+    async def open_scene(
+        path: str,
+        project_path: str | None = None,
+        discard: bool = False,
+    ) -> OpenSceneResult:
         try:
             return cast(
                 OpenSceneResult,
-                await service.open_scene(path, project_path),
+                await service.open_scene(path, project_path, discard=discard),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="reload_scene",
-        description="Reload the current scene from disk, discarding unsaved edits.",
+        description="Reload the current scene from disk; requires discard=true if dirty.",
         annotations=_annotations(
             read_only=False,
             destructive=True,
             idempotent=True,
         ),
     )
-    async def reload_scene(project_path: str | None = None) -> ReloadSceneResult:
+    async def reload_scene(
+        project_path: str | None = None,
+        discard: bool = False,
+    ) -> ReloadSceneResult:
         try:
             return cast(
                 ReloadSceneResult,
-                await service.reload_scene(project_path),
+                await service.reload_scene(project_path, discard=discard),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc

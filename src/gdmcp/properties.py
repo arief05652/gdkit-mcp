@@ -258,7 +258,8 @@ def _parse_value(value: object, *, project_root: Path | None, depth: int) -> Jso
         ]
     if isinstance(value, dict):
         mapping = cast(Mapping[object, object], value)
-        if "type" in mapping:
+        raw_type = mapping.get("type")
+        if isinstance(raw_type, str) and raw_type in SUPPORTED_TYPES:
             return _parse_typed(mapping, project_root=project_root, depth=depth)
         return _parse_plain_dict(mapping, project_root=project_root, depth=depth)
     raise _invalid(f"Unsupported property value type: {type(value).__name__}")

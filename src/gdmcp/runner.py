@@ -82,6 +82,7 @@ class ProcessService:
             "project_path": str(root),
             "binary": binary,
             "godot_version": version,
+            "headless": None,
         }
 
     async def launch_editor(self, project_path: str | None = None) -> JsonObject:

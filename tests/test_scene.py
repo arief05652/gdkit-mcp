@@ -58,6 +58,7 @@ async def test_create_scene_normalizes_path_and_creates_parent(
         "path": "res://scenes/main.tscn",
         "root_type": "Node2D",
         "overwrite": False,
+        "discard": False,
         "root_name": "Main",
     }
     assert (project / "nested" / "other.tscn").parent.exists() is False
@@ -96,14 +97,14 @@ async def test_open_scene_requires_existing_file(
     (project / "scenes" / "main.tscn").write_text("scene")
     result = await service.open_scene("scenes/main.tscn")
     assert result["method"] == "open_scene"
-    assert backend.calls[-1][2] == {"path": "res://scenes/main.tscn"}
+    assert backend.calls[-1][2] == {"path": "res://scenes/main.tscn", "discard": False}
 
 
 async def test_reload_and_save_use_current_scene(
     project: Path, backend: FakeBackend, service: SceneService
 ) -> None:
-    await service.reload_scene()
-    assert backend.calls[-1][1:] == ("reload_scene", {})
+    await service.reload_scene(discard=True)
+    assert backend.calls[-1][1:] == ("reload_scene", {"discard": True})
     await service.save_scene()
     assert backend.calls[-1][1:] == ("save_scene", {})
 
