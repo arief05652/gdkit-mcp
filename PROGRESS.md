@@ -1,18 +1,19 @@
 # Progress
 
-Status: setup selesai, implementasi belum mulai.
+Status: Fase 1 selesai, lanjut Fase 2 (daemon dan tool scene).
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ## Keputusan
 
-- Python 3.12, uv, `mcp` Python SDK (`FastMCP` dari `mcp.server.fastmcp`), Pydantic v2.
+- Python 3.12-3.15 (tested), uv, `mcp` Python SDK (`FastMCP` dari `mcp.server.fastmcp`), Pydantic v2. `requires-python = ">=3.12"` tanpa batas atas.
 - Godot 4.3+ editor binary. Godot 3.x dan versi di bawah 4.3 ditolak.
 - GDScript only. Tidak ada dukungan C#, GDExtension, C++, atau Rust.
 - Daemon Godot persisten per project lewat TCP localhost dengan token.
 - Working copy scene di memori daemon. `save_scene` menulis ke disk.
-- Path user wajib relatif dan harus resolve di dalam root project.
+- Path user wajib relatif dan harus resolve di dalam root project. Separator `\` dinormalisasi ke `/`.
 - Python memakai `mypy --strict`; daemon GDScript memakai typed GDScript.
+- Cross-platform: POSIX process group (Linux/macOS) dan Windows Job Object dengan fallback `taskkill`.
 - Debug off default. Output game dibatasi dengan ring buffer dan cursor.
 
 ## Fase 0: Setup
@@ -25,13 +26,13 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ## Fase 1: Fondasi
 
-- [ ] Config server dan validasi env
-- [ ] Error terstruktur (`code`, `message`, `hint`)
-- [ ] Validasi path dan containment check
-- [ ] Typed property parser
-- [ ] Process manager dengan timeout dan kill escalation
-- [ ] Output ring buffer dengan cursor
-- [ ] Unit test fondasi
+- [x] Config server dan validasi env (`src/gdmcp/config.py`)
+- [x] Error terstruktur (`code`, `message`, `hint`) (`src/gdmcp/errors.py`)
+- [x] Validasi path dan containment check (`src/gdmcp/paths.py`)
+- [x] Typed property parser (`src/gdmcp/properties.py`)
+- [x] Process manager dengan timeout dan kill escalation (`src/gdmcp/process.py`)
+- [x] Output ring buffer dengan cursor (`src/gdmcp/output.py`)
+- [x] Unit test fondasi (88 test)
 
 ## Fase 2: Daemon dan tool scene
 
@@ -60,7 +61,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [ ] Tool annotations, `outputSchema`, `structuredContent`
 - [ ] Progress notification untuk operasi panjang
 - [ ] Cleanup SIGINT, SIGTERM, SIGHUP
-- [ ] CI: ruff, mypy, pytest
+- [ ] CI: ruff, mypy, pytest di Python 3.12-3.15
 - [ ] Dokumentasi penggunaan dan konfigurasi MCP client
 
 ## Di luar scope
