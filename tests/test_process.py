@@ -135,7 +135,12 @@ async def test_stop_kills_children_holding_pipes(tmp_path: Path) -> None:
                 alive = False
                 break
             stat_path = Path(f"/proc/{child_pid}/stat")
-            if stat_path.exists() and stat_path.read_text().split()[2] == "Z":
+            try:
+                stat_text = stat_path.read_text()
+            except (FileNotFoundError, ProcessLookupError):
+                alive = False
+                break
+            if stat_text.split()[2] == "Z":
                 alive = False
                 break
             await asyncio.sleep(0.01)

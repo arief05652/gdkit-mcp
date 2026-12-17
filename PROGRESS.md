@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 0-4 selesai. Perbaikan bug Fase 1-3 feedback selesai; sisa Fase 4 feedback (Timer daemon).
+Status: Fase 0-4 selesai. Semua feedback Fase 1-4 selesai.
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -20,7 +20,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - `list_projects` dan scan project dibatasi kedalaman, jumlah entri, dan jumlah hasil; symlink dan folder berat (`.godot`, `.git`, `node_modules`, dll.) dilewati.
 - `get_project_info` memakai cache TTL 5 detik dan bisa dipaksa refresh.
 - `read_file`/`write_file`/`edit_file` hanya di dalam project, menolak `.godot` dan `.cs`, menulis atomik, dan mempertahankan line ending.
-- `run_headless_check` menjalankan `godot --headless --check-only --script` per file GDScript dan memakai exit code.
+- `run_headless_check` menjalankan `godot --headless --check-only --script` per file GDScript dan memakai exit code plus marker parse error (untuk build macOS yang exit 0 saat parse error).
 - Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run. UID teks dibuat di Python dengan encoding Godot, disisipkan ke header `.tscn`/`.tres`, lalu `--import` membuat sidecar `.uid` script/shader dan memperbarui cache. Hanya header file yang dibaca untuk UID embedded, bukan referensi `ext_resource`.
 
 ## Fase 0: Setup
@@ -113,7 +113,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ### Fase 4: Perbaikan daemon
 
-- [ ] Ganti busy loop `OS.delay_msec(1)` di `_on_frame` dengan Timer agar daemon idle tidak makan ~2% CPU
+- [x] Ganti busy loop `OS.delay_msec(1)` di `_on_frame` dengan Timer agar daemon idle tidak makan ~2% CPU (poll Timer 10 ms)
 - [x] Validasi `attach_script` (script valid, bisa di-instantiate, kompatibel dengan node) — selesai di Fase 1
 
 ## Di luar scope

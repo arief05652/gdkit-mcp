@@ -23,7 +23,7 @@ def service(project: Path) -> FileService:
 
 
 async def test_read_file_lines_and_bounds(project: Path, service: FileService) -> None:
-    (project / "lines.txt").write_text("one\ntwo\nthree\nfour\n")
+    (project / "lines.txt").write_bytes(b"one\ntwo\nthree\nfour\n")
     first = await service.read_file("lines.txt", offset=2, limit=2)
     assert first["content"] == "two\nthree\n"
     assert first["start_line"] == 2

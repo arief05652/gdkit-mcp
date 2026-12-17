@@ -283,6 +283,22 @@ async def test_run_headless_check_script_and_project(
     assert project_check["truncated"] is False
 
     returncodes.clear()
+
+    async def parse_error_with_zero_exit(
+        args: list[str], **kwargs: object
+    ) -> CommandResult:
+        del kwargs
+        if args[-1].endswith("bad.gd"):
+            return CommandResult(0, "", "SCRIPT ERROR: Parse Error: Expected parameter name.")
+        return CommandResult(0, "out", "err")
+
+    monkeypatch.setattr("gdmcp.runner.run_command", parse_error_with_zero_exit)
+    bad_zero = await service.run_headless_check(script_path="bad.gd")
+    assert bad_zero["ok"] is False
+    assert bad_zero["failed_script"] == "res://bad.gd"
+
+    monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
+    returncodes.clear()
     reports: list[tuple[float, float | None, str | None]] = []
 
     async def progress(

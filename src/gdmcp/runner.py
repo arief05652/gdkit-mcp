@@ -865,7 +865,11 @@ class ProcessService:
             )
             checked += 1
             await report_progress(progress, float(checked), float(total), f"Checked {label}")
-            if returncode != 0:
+            failed = returncode != 0 or any(
+                marker in stdout or marker in stderr
+                for marker in ("SCRIPT ERROR:", "Parse Error", "Failed to load script")
+            )
+            if failed:
                 return {
                     "ok": False,
                     "returncode": returncode,

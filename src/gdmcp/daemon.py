@@ -197,7 +197,13 @@ class GodotDaemon:
         try:
             await asyncio.wait_for(self._request_once("shutdown", {}), timeout=1.0)
         except (GdmcpError, TimeoutError, _DaemonDisconnected, ConnectionError, OSError):
-            pass
+            return
+        process = self._process
+        if process is not None and process.is_running:
+            try:
+                await process.wait(timeout=1.0)
+            except GdmcpError:
+                pass
 
     async def _ensure_connected(self) -> None:
         if (

@@ -79,7 +79,7 @@ Status, projects, processes, and files:
 - `get_project_setting`, `set_project_setting`: read and write `project.godot` settings through Godot `ProjectSettings`.
 - `get_input_action`, `set_input_action`, `remove_input_action`: manage input map actions and bindings (`key`, `mouse_button`, `joypad_button`, `joypad_motion`).
 - `set_autoload`, `remove_autoload`, `list_autoloads`: manage GDScript autoload entries.
-- `run_headless_check`: GDScript parse check for one file or the whole project via Godot exit codes.
+- `run_headless_check`: GDScript parse check for one file or the whole project via Godot exit codes and parse-error output.
 - `get_uid`, `update_project_uids`: Godot 4.4+ resource UIDs; update defaults to dry-run.
 
 Scene and resource tools:
@@ -98,7 +98,7 @@ Typed values cover vectors, `Rect2`, `Transform2D`/`Transform3D`, `Basis`, `Quat
 Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project. The daemon accepts multiple connections, clients reconnect without restarting it, and every mutation is mirrored to `.godot/gdmcp/recovery.scn` so a crash restart restores unsaved edits. A clean shutdown removes the recovery files.
 
 `run_project` and `run_scene` launch the game through a small generated bridge script at `.godot/gdmcp/game_bridge.gd` so `send_input` and `take_screenshot` can talk to it over authenticated localhost TCP. `send_input` accepts `action` (`action`, `pressed`, optional `strength`), `key` (`key`, `pressed`), `mouse_motion` (`position`, optional `relative`), and `mouse_button` (`position`, `button`, `pressed`, optional `double_click`). `take_screenshot` writes a PNG to the optional project path or to `.godot/gdmcp/screenshots/`; it requires a non-headless game window with a display.
-File tools reject paths outside the project, `.godot` paths, and `.cs` files. `write_file`, `edit_file`, `move_file`, and `delete_file` invalidate the daemon's GDScript cache when a daemon is running. `list_projects` defaults to the current working directory and skips hidden/heavy directories; pass `root_path` to scan elsewhere. `run_headless_check` uses `--headless --check-only --script` and checks exit codes, not stderr text. `update_project_uids` assigns valid Godot UIDs in Python, inserts `uid=` into text `.tscn`/`.tres` headers, then runs `--import` to create script/shader `.uid` sidecars and refresh the cache.
+File tools reject paths outside the project, `.godot` paths, and `.cs` files. `write_file`, `edit_file`, `move_file`, and `delete_file` invalidate the daemon's GDScript cache when a daemon is running. `list_projects` defaults to the current working directory and skips hidden/heavy directories; pass `root_path` to scan elsewhere. `run_headless_check` uses `--headless --check-only --script` and treats nonzero exit codes or Godot parse-error markers as failures (some Godot macOS builds exit 0 on parse errors). `update_project_uids` assigns valid Godot UIDs in Python, inserts `uid=` into text `.tscn`/`.tres` headers, then runs `--import` to create script/shader `.uid` sidecars and refresh the cache.
 
 ## MCP behavior
 

@@ -127,7 +127,11 @@ func _initialize() -> void:
 	_started_msec = Time.get_ticks_msec()
 	_restore_recovery()
 	print("gdmcp daemon listening on 127.0.0.1:", _port)
-	process_frame.connect(_on_frame)
+	var timer: Timer = Timer.new()
+	timer.wait_time = 0.01
+	timer.autostart = true
+	timer.timeout.connect(_poll)
+	root.add_child(timer)
 
 
 func _finalize() -> void:
@@ -137,14 +141,14 @@ func _finalize() -> void:
 		state.buffer.clear()
 	_peers.clear()
 	_server.stop()
-	if _clean_shutdown:
-		_clear_recovery()
 	if _root != null:
 		_root.free()
 		_root = null
+	if _clean_shutdown:
+		_clear_recovery()
 
 
-func _on_frame() -> void:
+func _poll() -> void:
 	while _server.is_connection_available():
 		var connection: StreamPeerTCP = _server.take_connection()
 		if connection != null:
@@ -171,7 +175,6 @@ func _on_frame() -> void:
 			_close_peer(state)
 	if _shutdown_requested:
 		_shutdown_now()
-	OS.delay_msec(1)
 
 
 func _close_peer(state: PeerConnection) -> void:

@@ -43,11 +43,13 @@ def test_resolve_configured_path(tmp_path: Path) -> None:
 
 
 def test_resolve_configured_name_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    binary = tmp_path / "godot-fake"
+    suffix = ".exe" if os.name == "nt" else ""
+    binary = tmp_path / f"godot-fake{suffix}"
     binary.write_text("#!/bin/sh\n")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert resolve_godot_binary("godot-fake") == str(binary)
+    resolved = resolve_godot_binary("godot-fake")
+    assert Path(resolved).samefile(binary)
 
 
 def test_resolve_missing_binary(tmp_path: Path) -> None:
