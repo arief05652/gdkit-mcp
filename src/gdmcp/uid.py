@@ -1,8 +1,7 @@
-import json
 import math
 import re
+import secrets
 from pathlib import Path
-from typing import cast
 
 from .config import Settings
 from .daemon import DaemonBackend
@@ -12,14 +11,17 @@ from .godot import GodotVersion, detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject, JsonValue
 from .paths import resolve_project_path, to_res_path
 from .process import run_command
+from .progress import ProgressCallback, report_progress
 from .project import require_project_root, resolve_root, walk_project_files
 
-_UID_HEADER_RE = re.compile(r'\buid="(uid://[^"]+)"')
+_UID_HEADER_RE = re.compile(r'\buid="(uid://[a-z0-9]+)"')
+_UID_TEXT_RE = re.compile(r"uid://[a-z0-9]+")
 _UID_SIDECAR_EXTENSIONS = frozenset({".gd", ".gdshader", ".shader", ".gdshaderinc"})
 _UID_EMBEDDED_EXTENSIONS = frozenset({".tscn", ".tres"})
 _UID_SCAN_EXTENSIONS = _UID_SIDECAR_EXTENSIONS | _UID_EMBEDDED_EXTENSIONS
-_UID_GEN_SCRIPT = Path(__file__).resolve().parent / "uid_gen.gd"
-_UID_MARKER = "GDMCP_UIDS:"
+_UID_ALPHABET = "abcdefghijklmnopqrstuvwxy012345678"
+_UID_BASE = len(_UID_ALPHABET)
+_UID_MAX = (1 << 63) - 1
 
 
 def _invalid(message: str, hint: str | None = None) -> GdmcpError:
@@ -40,23 +42,51 @@ def _json_list(items: list[str]) -> list[JsonValue]:
     return list(items)
 
 
+def encode_uid(value: int) -> str:
+    if value < 0 or value > _UID_MAX:
+        raise ValueError(f"UID value out of range: {value}")
+    digits: list[str] = []
+    while True:
+        value, remainder = divmod(value, _UID_BASE)
+        digits.append(_UID_ALPHABET[remainder])
+        if value == 0:
+            break
+    return "uid://" + "".join(reversed(digits))
+
+
+def _generate_uids(count: int, existing: set[str]) -> list[str]:
+    generated: list[str] = []
+    seen = set(existing)
+    while len(generated) < count:
+        uid = encode_uid(secrets.randbits(63))
+        if uid in seen:
+            continue
+        seen.add(uid)
+        generated.append(uid)
+    return generated
+
+
 def _sidecar_uid(path: Path) -> str | None:
     sidecar = path.with_name(path.name + ".uid")
     try:
         text = sidecar.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return None
-    return text if text.startswith("uid://") else None
+    return text if _UID_TEXT_RE.fullmatch(text) else None
 
 
 def _embedded_uid(path: Path) -> str | None:
     try:
         with open(path, "rb") as handle:
-            head = handle.read(2048)
+            head = handle.read(4096)
     except OSError:
         return None
-    match = _UID_HEADER_RE.search(head.decode("utf-8", errors="ignore"))
-    return match.group(1) if match is not None else None
+    for line in head.decode("utf-8", errors="ignore").splitlines():
+        header = line.lstrip("\ufeff")
+        if header.startswith(("[gd_scene", "[gd_resource")):
+            match = _UID_HEADER_RE.search(header)
+            return match.group(1) if match is not None else None
+    return None
 
 
 def _file_uid(path: Path) -> str | None:
@@ -145,7 +175,7 @@ class UidService:
 
     def _missing_uid_files(
         self, root: Path
-    ) -> tuple[list[str], list[tuple[Path, str]], bool]:
+    ) -> tuple[list[str], list[tuple[Path, str]], set[str], bool]:
         walk = walk_project_files(
             root,
             max_depth=10,
@@ -154,77 +184,17 @@ class UidService:
         )
         missing: list[str] = []
         embedded: list[tuple[Path, str]] = []
+        existing: set[str] = set()
         for path in walk.files:
-            if _file_uid(path) is not None:
+            uid = _file_uid(path)
+            if uid is not None:
+                existing.add(uid)
                 continue
             res_path = to_res_path(root, path)
             missing.append(res_path)
             if path.suffix.lower() in _UID_EMBEDDED_EXTENSIONS:
                 embedded.append((path, res_path))
-        return missing, embedded, walk.truncated
-
-    async def _generate_uids(
-        self,
-        root: Path,
-        binary: str,
-        count: int,
-        timeout: float,
-    ) -> list[str]:
-        if count <= 0:
-            return []
-        if not _UID_GEN_SCRIPT.is_file():
-            raise GdmcpError(
-                ErrorCode.GODOT_ERROR,
-                f"UID helper script not found: {_UID_GEN_SCRIPT}",
-                hint="Reinstall gdmcp.",
-            )
-        result = await run_command(
-            [
-                binary,
-                "--headless",
-                "--path",
-                str(root),
-                "--script",
-                str(_UID_GEN_SCRIPT),
-                "--",
-                str(count),
-            ],
-            timeout=timeout,
-            cwd=root,
-            max_output_bytes=self._settings.max_output_bytes,
-            max_output_lines=self._settings.max_output_lines,
-            grace=self._settings.kill_grace,
-        )
-        if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip() or "no output"
-            raise GdmcpError(
-                ErrorCode.GODOT_ERROR,
-                f"Failed to generate UIDs with exit code {result.returncode}: {detail}",
-                hint="Check the Godot binary and project.godot.",
-            )
-        for line in reversed(result.stdout.splitlines()):
-            if not line.startswith(_UID_MARKER):
-                continue
-            try:
-                parsed: object = json.loads(line[len(_UID_MARKER) :])
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(parsed, list):
-                continue
-            raw_items = cast(list[object], parsed)
-            uids: list[str] = []
-            for item in raw_items:
-                if not isinstance(item, str) or not item.startswith("uid://"):
-                    uids = []
-                    break
-                uids.append(item)
-            if len(uids) >= count:
-                return uids[:count]
-        raise GdmcpError(
-            ErrorCode.GODOT_ERROR,
-            "Godot UID helper returned no usable UIDs",
-            hint="Check the Godot binary and project.godot.",
-        )
+        return missing, embedded, existing, walk.truncated
 
     async def update_project_uids(
         self,
@@ -232,14 +202,17 @@ class UidService:
         *,
         dry_run: bool = True,
         timeout: float | None = None,
+        progress: ProgressCallback | None = None,
     ) -> JsonObject:
         root = require_project_root(self._root(project_path))
         if not isinstance(dry_run, bool):
             raise _invalid("dry_run must be a boolean")
         binary, version = await self._require_uid_version()
         update_timeout = _validate_timeout(timeout, self._settings.request_timeout)
-        before, embedded, scan_truncated = self._missing_uid_files(root)
+        await report_progress(progress, 1, 4, "Scanning project files")
+        before, embedded, existing, scan_truncated = self._missing_uid_files(root)
         if dry_run:
+            await report_progress(progress, 4, 4, "Scan complete")
             return {
                 "dry_run": True,
                 "project_path": str(root),
@@ -248,9 +221,11 @@ class UidService:
                 "truncated": scan_truncated,
                 "godot_version": version.display,
             }
-        uids = await self._generate_uids(root, binary, len(embedded), update_timeout)
+        await report_progress(progress, 2, 4, "Assigning resource UIDs")
+        uids = _generate_uids(len(embedded), existing)
         for (path, _res_path), uid in zip(embedded, uids, strict=True):
             _insert_uid_header(path, uid)
+        await report_progress(progress, 3, 4, "Importing project in Godot")
         result = await run_command(
             [binary, "--headless", "--path", str(root), "--import"],
             timeout=update_timeout,
@@ -259,9 +234,10 @@ class UidService:
             max_output_lines=self._settings.max_output_lines,
             grace=self._settings.kill_grace,
         )
-        after, _, after_truncated = self._missing_uid_files(root)
+        after, _, _, after_truncated = self._missing_uid_files(root)
         after_set = set(after)
         updated = [item for item in before if item not in after_set]
+        await report_progress(progress, 4, 4, "UID update complete")
         return {
             "dry_run": False,
             "ok": result.returncode == 0,

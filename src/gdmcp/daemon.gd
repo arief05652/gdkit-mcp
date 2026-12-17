@@ -80,37 +80,29 @@ func _on_frame() -> void:
 		var connection: StreamPeerTCP = _server.take_connection()
 		if connection != null:
 			_peers.append(PeerConnection.new(connection))
-	var index: int = _peers.size() - 1
-	while index >= 0:
-		var state: PeerConnection = _peers[index]
+	var snapshot: Array[PeerConnection] = _peers.duplicate()
+	for state in snapshot:
+		if state.closed or not _peers.has(state):
+			continue
 		state.peer.poll()
 		if state.peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-			_remove_peer_at(index)
-		else:
-			var available: int = state.peer.get_available_bytes()
-			if available > 0:
-				var chunk: Array = state.peer.get_partial_data(mini(available, 65536))
-				var err: int = int(chunk[0])
-				if err == OK:
-					var data: PackedByteArray = chunk[1]
-					if not data.is_empty():
-						state.buffer.append_array(data)
-						_process_peer_buffer(state)
-			if not state.closed and state.buffer.size() > MAX_REQUEST_BYTES:
-				_send_response(state, {"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
-				_close_peer(state)
-		index -= 1
+			_close_peer(state)
+			continue
+		var available: int = state.peer.get_available_bytes()
+		if available > 0:
+			var chunk: Array = state.peer.get_partial_data(mini(available, 65536))
+			var err: int = int(chunk[0])
+			if err == OK:
+				var data: PackedByteArray = chunk[1]
+				if not data.is_empty():
+					state.buffer.append_array(data)
+					_process_peer_buffer(state)
+		if not state.closed and state.buffer.size() > MAX_REQUEST_BYTES:
+			_send_response(state, {"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
+			_close_peer(state)
 	if _shutdown_requested:
 		_shutdown_now()
 	OS.delay_msec(1)
-
-
-func _remove_peer_at(index: int) -> void:
-	var state: PeerConnection = _peers[index]
-	state.closed = true
-	state.peer.disconnect_from_host()
-	state.buffer.clear()
-	_peers.remove_at(index)
 
 
 func _close_peer(state: PeerConnection) -> void:

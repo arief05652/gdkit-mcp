@@ -231,6 +231,8 @@ class FileService:
             raise _invalid("old_text must be a non-empty string")
         if not isinstance(new_text, str):
             raise _invalid("new_text must be a string")
+        if "\x00" in old_text or "\x00" in new_text:
+            raise _invalid("old_text and new_text must not contain NUL characters")
         if not isinstance(replace_all, bool):
             raise _invalid("replace_all must be a boolean")
         resolved = self._resolve_file(root, path, must_exist=True)

@@ -1,8 +1,16 @@
+import asyncio
+import importlib.metadata
+import logging
+import os
+import signal
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any, cast
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
 
 from .config import Settings
 from .daemon import DaemonBackend, DaemonManager
@@ -10,7 +18,35 @@ from .errors import GdmcpError
 from .files import FileService
 from .godot import detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject
+from .progress import ProgressCallback
 from .project import ProjectService, resolve_root
+from .results import (
+    AddNodeResult,
+    AttachScriptResult,
+    CreateSceneResult,
+    DebugOutputResult,
+    EditFileResult,
+    GetUidResult,
+    GodotStatusResult,
+    HeadlessCheckResult,
+    ListProjectsResult,
+    ListResourcesResult,
+    OpenSceneResult,
+    ProcessStartResult,
+    ProjectInfoResult,
+    ReadFileResult,
+    ReloadSceneResult,
+    RemoveNodeResult,
+    SaveSceneAsResult,
+    SaveSceneResult,
+    SceneTreeResult,
+    SearchProjectResult,
+    SetNodePropertyResult,
+    StopProjectResult,
+    UpdateUidsResult,
+    VersionResult,
+    WriteFileResult,
+)
 from .runner import ProcessService
 from .scene import SceneService
 from .uid import UidService
@@ -23,9 +59,141 @@ def _tool_error(exc: GdmcpError) -> ToolError:
     return ToolError(message)
 
 
+def _package_version() -> str:
+    try:
+        return importlib.metadata.version("gdmcp")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.1.0"
+
+
+def configure_logging(debug: bool) -> None:
+    logger = logging.getLogger("gdmcp")
+    logger.setLevel(logging.DEBUG if debug else logging.WARNING)
+    if debug and not any(isinstance(handler, logging.StreamHandler) for handler in logger.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+        logger.propagate = False
+
+
+def _annotations(
+    *,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool = False,
+) -> ToolAnnotations:
+    return ToolAnnotations(
+        readOnlyHint=read_only,
+        destructiveHint=destructive,
+        idempotentHint=idempotent,
+        openWorldHint=open_world,
+    )
+
+
+def _progress_reporter(ctx: Context[Any, Any, Any]) -> ProgressCallback:
+    async def report(
+        progress: float,
+        total: float | None = None,
+        message: str | None = None,
+    ) -> None:
+        if ctx.request_context is None:
+            return
+        await ctx.report_progress(progress, total, message)
+
+    return report
+
+
+async def _run_stdio_with_signals(
+    server: FastMCP,
+    cleanup_event: asyncio.Event | None = None,
+) -> None:
+    loop = asyncio.get_running_loop()
+    shutdown = asyncio.Event()
+    installed: list[tuple[int, Any]] = []
+
+    def request_shutdown() -> None:
+        shutdown.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if not isinstance(sig, int):
+            continue
+        try:
+            loop.add_signal_handler(sig, request_shutdown)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                previous = signal.getsignal(sig)
+
+                def fallback(
+                    signum: int,
+                    frame: object,
+                    *,
+                    _loop: asyncio.AbstractEventLoop = loop,
+                ) -> None:
+                    del signum, frame
+                    _loop.call_soon_threadsafe(request_shutdown)
+
+                signal.signal(sig, fallback)
+                installed.append((sig, previous))
+            except (OSError, ValueError):
+                continue
+        else:
+            installed.append((sig, None))
+
+    server_task = asyncio.create_task(server.run_stdio_async())
+    shutdown_task = asyncio.create_task(shutdown.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {server_task, shutdown_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if server_task in done:
+            await server_task
+            return
+        server_task.cancel()
+        if cleanup_event is not None:
+            try:
+                await asyncio.wait_for(cleanup_event.wait(), timeout=15.0)
+            except TimeoutError:
+                print("gdmcp: shutdown cleanup timed out", file=sys.stderr, flush=True)
+        else:
+            try:
+                await asyncio.wait_for(server_task, timeout=15.0)
+            except (TimeoutError, asyncio.CancelledError):
+                pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        # The stdio transport can keep a worker thread blocked on stdin after
+        # cancellation; exit once cleanup has completed so the signal is honored.
+        os._exit(0)
+    finally:
+        if not server_task.done():
+            server_task.cancel()
+        if not shutdown_task.done():
+            shutdown_task.cancel()
+        try:
+            await shutdown_task
+        except asyncio.CancelledError:
+            pass
+        for sig, previous in installed:
+            try:
+                if previous is None:
+                    loop.remove_signal_handler(sig)
+                else:
+                    signal.signal(sig, previous)
+            except (OSError, ValueError):
+                pass
+
+
 def create_server(
     settings: Settings | None = None,
     manager: DaemonBackend | None = None,
+    *,
+    cleanup_event: asyncio.Event | None = None,
 ) -> FastMCP:
     resolved_settings = settings if settings is not None else Settings.from_env()
     daemon_manager = manager if manager is not None else DaemonManager(resolved_settings)
@@ -41,9 +209,13 @@ def create_server(
             yield
         finally:
             try:
-                await process_service.close()
+                try:
+                    await process_service.close()
+                finally:
+                    await daemon_manager.close()
             finally:
-                await daemon_manager.close()
+                if cleanup_event is not None:
+                    cleanup_event.set()
 
     server = FastMCP(
         "gdmcp",
@@ -53,8 +225,9 @@ def create_server(
         ),
         lifespan=lifespan,
     )
+    server._mcp_server.version = _package_version()
 
-    async def _godot_status(project_path: str | None) -> JsonObject:
+    async def _godot_status(project_path: str | None) -> GodotStatusResult:
         godot: JsonObject
         try:
             binary = resolve_godot_binary(resolved_settings.godot_bin)
@@ -73,7 +246,7 @@ def create_server(
             }
         except GdmcpError as exc:
             godot = {"available": False, "error": exc.to_dict()}
-        result: JsonObject = {"godot": godot}
+        result: GodotStatusResult = {"godot": godot}
         try:
             root = resolve_root(resolved_settings, project_path)
         except GdmcpError as exc:
@@ -92,8 +265,13 @@ def create_server(
     @server.tool(
         name="godot_status",
         description="Report Godot binary/version, project daemon, and editor/game process status.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
-    async def godot_status(project_path: str | None = None) -> JsonObject:
+    async def godot_status(project_path: str | None = None) -> GodotStatusResult:
         try:
             return await _godot_status(project_path)
         except GdmcpError as exc:
@@ -102,8 +280,13 @@ def create_server(
     @server.tool(
         name="get_godot_version",
         description="Return the cached Godot editor version and binary path.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
-    async def get_godot_version() -> JsonObject:
+    async def get_godot_version() -> VersionResult:
         try:
             binary = resolve_godot_binary(resolved_settings.godot_bin)
             version = await detect_godot_version(
@@ -124,19 +307,27 @@ def create_server(
     @server.tool(
         name="list_projects",
         description="Find Godot projects under a directory with bounded depth and entry limits.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def list_projects(
         root_path: str | None = None,
         max_depth: int = 4,
         max_projects: int = 100,
         max_entries: int = 5000,
-    ) -> JsonObject:
+    ) -> ListProjectsResult:
         try:
-            return await project_service.list_projects(
-                root_path,
-                max_depth=max_depth,
-                max_projects=max_projects,
-                max_entries=max_entries,
+            return cast(
+                ListProjectsResult,
+                await project_service.list_projects(
+                    root_path,
+                    max_depth=max_depth,
+                    max_projects=max_projects,
+                    max_entries=max_entries,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -144,68 +335,110 @@ def create_server(
     @server.tool(
         name="get_project_info",
         description="Return cached project.godot metadata and bounded project structure counts.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def get_project_info(
         project_path: str | None = None,
         refresh: bool = False,
-    ) -> JsonObject:
+    ) -> ProjectInfoResult:
         try:
-            return await project_service.get_project_info(project_path, refresh=refresh)
+            return cast(
+                ProjectInfoResult,
+                await project_service.get_project_info(project_path, refresh=refresh),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="launch_editor",
         description="Launch the Godot editor for a project and track the process.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
     )
-    async def launch_editor(project_path: str | None = None) -> JsonObject:
+    async def launch_editor(project_path: str | None = None) -> ProcessStartResult:
         try:
-            return await process_service.launch_editor(project_path)
+            return cast(
+                ProcessStartResult,
+                await process_service.launch_editor(project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="run_project",
         description="Run the project and track its process and bounded debug output.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
     )
     async def run_project(
         project_path: str | None = None,
         headless: bool = False,
-    ) -> JsonObject:
+    ) -> ProcessStartResult:
         try:
-            return await process_service.run_project(project_path, headless=headless)
+            return cast(
+                ProcessStartResult,
+                await process_service.run_project(project_path, headless=headless),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="stop_project",
         description="Stop the tracked game, editor, or both processes with escalation.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
     async def stop_project(
         project_path: str | None = None,
         target: str = "game",
-    ) -> JsonObject:
+    ) -> StopProjectResult:
         try:
-            return await process_service.stop_project(project_path, target=target)
+            return cast(
+                StopProjectResult,
+                await process_service.stop_project(project_path, target=target),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="get_debug_output",
         description="Read bounded process output incrementally from a cursor; works after exit.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def get_debug_output(
         project_path: str | None = None,
         cursor: int = 0,
         max_bytes: int | None = None,
         process: str = "game",
-    ) -> JsonObject:
+    ) -> DebugOutputResult:
         try:
-            return await process_service.get_debug_output(
-                project_path,
-                cursor=cursor,
-                max_bytes=max_bytes,
-                process=process,
+            return cast(
+                DebugOutputResult,
+                await process_service.get_debug_output(
+                    project_path,
+                    cursor=cursor,
+                    max_bytes=max_bytes,
+                    process=process,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -213,23 +446,33 @@ def create_server(
     @server.tool(
         name="wait_for_output",
         description="Wait for new process output or a substring pattern until timeout or exit.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def wait_for_output(
+        ctx: Context[Any, Any, Any],
         project_path: str | None = None,
         cursor: int = 0,
         pattern: str | None = None,
         timeout: float | None = None,
         max_bytes: int | None = None,
         process: str = "game",
-    ) -> JsonObject:
+    ) -> DebugOutputResult:
         try:
-            return await process_service.wait_for_output(
-                project_path,
-                cursor=cursor,
-                pattern=pattern,
-                timeout=timeout,
-                max_bytes=max_bytes,
-                process=process,
+            return cast(
+                DebugOutputResult,
+                await process_service.wait_for_output(
+                    project_path,
+                    cursor=cursor,
+                    pattern=pattern,
+                    timeout=timeout,
+                    max_bytes=max_bytes,
+                    process=process,
+                    progress=_progress_reporter(ctx),
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -237,6 +480,11 @@ def create_server(
     @server.tool(
         name="read_file",
         description="Read a UTF-8 text file inside the project with line and byte bounds.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def read_file(
         path: str,
@@ -244,14 +492,17 @@ def create_server(
         offset: int = 1,
         limit: int = 400,
         max_bytes: int | None = None,
-    ) -> JsonObject:
+    ) -> ReadFileResult:
         try:
-            return await file_service.read_file(
-                path,
-                project_path,
-                offset=offset,
-                limit=limit,
-                max_bytes=max_bytes,
+            return cast(
+                ReadFileResult,
+                await file_service.read_file(
+                    path,
+                    project_path,
+                    offset=offset,
+                    limit=limit,
+                    max_bytes=max_bytes,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -259,19 +510,27 @@ def create_server(
     @server.tool(
         name="write_file",
         description="Atomically write a UTF-8 text file inside the project.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
     async def write_file(
         path: str,
         content: str,
         project_path: str | None = None,
         overwrite: bool = True,
-    ) -> JsonObject:
+    ) -> WriteFileResult:
         try:
-            return await file_service.write_file(
-                path,
-                content,
-                project_path,
-                overwrite=overwrite,
+            return cast(
+                WriteFileResult,
+                await file_service.write_file(
+                    path,
+                    content,
+                    project_path,
+                    overwrite=overwrite,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -279,6 +538,11 @@ def create_server(
     @server.tool(
         name="edit_file",
         description="Replace exact text in a project file with unique-match protection.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
     )
     async def edit_file(
         path: str,
@@ -286,14 +550,17 @@ def create_server(
         new_text: str,
         project_path: str | None = None,
         replace_all: bool = False,
-    ) -> JsonObject:
+    ) -> EditFileResult:
         try:
-            return await file_service.edit_file(
-                path,
-                old_text,
-                new_text,
-                project_path,
-                replace_all=replace_all,
+            return cast(
+                EditFileResult,
+                await file_service.edit_file(
+                    path,
+                    old_text,
+                    new_text,
+                    project_path,
+                    replace_all=replace_all,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -301,6 +568,11 @@ def create_server(
     @server.tool(
         name="search_project",
         description="Search project text files for a literal string or regular expression.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def search_project(
         query: str,
@@ -311,17 +583,20 @@ def create_server(
         max_results: int = 100,
         max_files: int = 2000,
         max_file_bytes: int = 1_000_000,
-    ) -> JsonObject:
+    ) -> SearchProjectResult:
         try:
-            return await file_service.search_project(
-                query,
-                project_path,
-                glob=glob,
-                case_sensitive=case_sensitive,
-                use_regex=use_regex,
-                max_results=max_results,
-                max_files=max_files,
-                max_file_bytes=max_file_bytes,
+            return cast(
+                SearchProjectResult,
+                await file_service.search_project(
+                    query,
+                    project_path,
+                    glob=glob,
+                    case_sensitive=case_sensitive,
+                    use_regex=use_regex,
+                    max_results=max_results,
+                    max_files=max_files,
+                    max_file_bytes=max_file_bytes,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -329,30 +604,48 @@ def create_server(
     @server.tool(
         name="list_resources",
         description="List Godot scenes, scripts, shaders, themes, and resources in the project.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def list_resources(
         project_path: str | None = None,
         max_results: int = 500,
-    ) -> JsonObject:
+    ) -> ListResourcesResult:
         try:
-            return await file_service.list_resources(project_path, max_results=max_results)
+            return cast(
+                ListResourcesResult,
+                await file_service.list_resources(project_path, max_results=max_results),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="run_headless_check",
         description="Parse-check one GDScript file or every .gd file using headless Godot.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def run_headless_check(
+        ctx: Context[Any, Any, Any],
         project_path: str | None = None,
         script_path: str | None = None,
         timeout: float | None = None,
-    ) -> JsonObject:
+    ) -> HeadlessCheckResult:
         try:
-            return await process_service.run_headless_check(
-                project_path,
-                script_path=script_path,
-                timeout=timeout,
+            return cast(
+                HeadlessCheckResult,
+                await process_service.run_headless_check(
+                    project_path,
+                    script_path=script_path,
+                    timeout=timeout,
+                    progress=_progress_reporter(ctx),
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -360,27 +653,42 @@ def create_server(
     @server.tool(
         name="get_uid",
         description="Return the Godot 4.4+ resource UID for a project file.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
-    async def get_uid(path: str, project_path: str | None = None) -> JsonObject:
+    async def get_uid(path: str, project_path: str | None = None) -> GetUidResult:
         try:
-            return await uid_service.get_uid(path, project_path)
+            return cast(GetUidResult, await uid_service.get_uid(path, project_path))
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="update_project_uids",
         description="Report missing resource UIDs (dry-run) or import the project to update them.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
     async def update_project_uids(
+        ctx: Context[Any, Any, Any],
         project_path: str | None = None,
         dry_run: bool = True,
         timeout: float | None = None,
-    ) -> JsonObject:
+    ) -> UpdateUidsResult:
         try:
-            return await uid_service.update_project_uids(
-                project_path,
-                dry_run=dry_run,
-                timeout=timeout,
+            return cast(
+                UpdateUidsResult,
+                await uid_service.update_project_uids(
+                    project_path,
+                    dry_run=dry_run,
+                    timeout=timeout,
+                    progress=_progress_reporter(ctx),
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -388,15 +696,23 @@ def create_server(
     @server.tool(
         name="get_scene_tree",
         description="Return the working-copy scene tree, node paths, and properties.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def get_scene_tree(
         project_path: str | None = None,
         include_properties: bool = True,
-    ) -> JsonObject:
+    ) -> SceneTreeResult:
         try:
-            return await service.get_scene_tree(
-                project_path,
-                include_properties=include_properties,
+            return cast(
+                SceneTreeResult,
+                await service.get_scene_tree(
+                    project_path,
+                    include_properties=include_properties,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -404,6 +720,11 @@ def create_server(
     @server.tool(
         name="create_scene",
         description="Create a new scene working copy and save its initial file.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
     )
     async def create_scene(
         path: str,
@@ -411,14 +732,17 @@ def create_server(
         root_name: str | None = None,
         root_type: str = "Node",
         overwrite: bool = False,
-    ) -> JsonObject:
+    ) -> CreateSceneResult:
         try:
-            return await service.create_scene(
-                path,
-                project_path,
-                root_name=root_name,
-                root_type=root_type,
-                overwrite=overwrite,
+            return cast(
+                CreateSceneResult,
+                await service.create_scene(
+                    path,
+                    project_path,
+                    root_name=root_name,
+                    root_type=root_type,
+                    overwrite=overwrite,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -426,96 +750,160 @@ def create_server(
     @server.tool(
         name="open_scene",
         description="Load a scene from disk into the working copy, discarding unsaved edits.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
-    async def open_scene(path: str, project_path: str | None = None) -> JsonObject:
+    async def open_scene(path: str, project_path: str | None = None) -> OpenSceneResult:
         try:
-            return await service.open_scene(path, project_path)
+            return cast(
+                OpenSceneResult,
+                await service.open_scene(path, project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="reload_scene",
         description="Reload the current scene from disk, discarding unsaved edits.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
-    async def reload_scene(project_path: str | None = None) -> JsonObject:
+    async def reload_scene(project_path: str | None = None) -> ReloadSceneResult:
         try:
-            return await service.reload_scene(project_path)
+            return cast(
+                ReloadSceneResult,
+                await service.reload_scene(project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="add_node",
         description="Add one or more nodes with typed properties to the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
     )
     async def add_node(
         nodes: list[dict[str, object]],
         project_path: str | None = None,
-    ) -> JsonObject:
+    ) -> AddNodeResult:
         try:
-            return await service.add_node(nodes, project_path)
+            return cast(
+                AddNodeResult,
+                await service.add_node(nodes, project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="set_node_property",
         description="Set one property on a node using a typed or plain JSON value.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def set_node_property(
         node_path: str,
         name: str,
         value: object,
         project_path: str | None = None,
-    ) -> JsonObject:
+    ) -> SetNodePropertyResult:
         try:
-            return await service.set_node_property(node_path, name, value, project_path)
+            return cast(
+                SetNodePropertyResult,
+                await service.set_node_property(node_path, name, value, project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="remove_node",
         description="Remove a node and its children from the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
     )
-    async def remove_node(node_path: str, project_path: str | None = None) -> JsonObject:
+    async def remove_node(node_path: str, project_path: str | None = None) -> RemoveNodeResult:
         try:
-            return await service.remove_node(node_path, project_path)
+            return cast(
+                RemoveNodeResult,
+                await service.remove_node(node_path, project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="attach_script",
         description="Attach a GDScript file inside the project to a node.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
     )
     async def attach_script(
         node_path: str,
         script_path: str,
         project_path: str | None = None,
-    ) -> JsonObject:
+    ) -> AttachScriptResult:
         try:
-            return await service.attach_script(node_path, script_path, project_path)
+            return cast(
+                AttachScriptResult,
+                await service.attach_script(node_path, script_path, project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="save_scene",
         description="Save the working-copy scene to its current path.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
     )
-    async def save_scene(project_path: str | None = None) -> JsonObject:
+    async def save_scene(project_path: str | None = None) -> SaveSceneResult:
         try:
-            return await service.save_scene(project_path)
+            return cast(
+                SaveSceneResult,
+                await service.save_scene(project_path),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
     @server.tool(
         name="save_scene_as",
         description="Save the working-copy scene to a new path and make it current.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
     )
     async def save_scene_as(
         path: str,
         project_path: str | None = None,
         overwrite: bool = False,
-    ) -> JsonObject:
+    ) -> SaveSceneAsResult:
         try:
-            return await service.save_scene_as(path, project_path, overwrite=overwrite)
+            return cast(
+                SaveSceneAsResult,
+                await service.save_scene_as(path, project_path, overwrite=overwrite),
+            )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
 
@@ -527,4 +915,7 @@ def main() -> None:
         settings = Settings.from_env()
     except GdmcpError as exc:
         raise SystemExit(f"{exc.code.value}: {exc.message}") from exc
-    create_server(settings).run()
+    configure_logging(settings.debug)
+    cleanup_event = asyncio.Event()
+    server = create_server(settings, cleanup_event=cleanup_event)
+    asyncio.run(_run_stdio_with_signals(server, cleanup_event))

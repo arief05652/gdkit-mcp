@@ -303,6 +303,8 @@ class ProjectService:
             if entry.name.startswith("."):
                 continue
             try:
+                if entry.is_symlink():
+                    continue
                 kind = "dir" if entry.is_dir(follow_symlinks=False) else "file"
             except OSError:
                 continue

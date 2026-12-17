@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from gdmcp.errors import ErrorCode, GdmcpError
 from gdmcp.godot import GodotVersion
 from gdmcp.json_types import JsonObject
 from gdmcp.process import CommandResult
-from gdmcp.uid import UidService
+from gdmcp.uid import UidService, encode_uid
 
 
 class FakeBackend:
@@ -78,6 +79,18 @@ async def test_get_uid_uses_daemon_and_file_fallback(
     from_header = await service.get_uid("scene.tscn")
     assert from_header["uid"] == "uid://scene456"
 
+    (project / "ext_only.tscn").write_text(
+        '[gd_scene format=3]\n'
+        '[ext_resource type="Script" path="res://player.gd" id="1" uid="uid://extresource"]\n'
+        '[node name="Root" type="Node"]\n'
+    )
+    ext_only = await service.get_uid("ext_only.tscn")
+    assert ext_only["uid"] is None
+    (project / "bad_sidecar.gd").write_text("extends Node\n")
+    (project / "bad_sidecar.gd.uid").write_text("uid://abc\nextra\n")
+    bad_sidecar = await service.get_uid("bad_sidecar.gd")
+    assert bad_sidecar["uid"] is None
+
     with pytest.raises(GdmcpError) as exc:
         await service.get_uid("missing.gd")
     assert exc.value.code is ErrorCode.NOT_FOUND
@@ -129,22 +142,29 @@ async def test_update_project_uids_dry_run_and_apply(
     async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
         del kwargs
         calls.append(list(args))
-        if "--script" in args:
-            return CommandResult(0, 'Godot\nGDMCP_UIDS:["uid://scene789"]\n', "")
         (project / "a.gd.uid").write_text("uid://new123\n")
         return CommandResult(0, "imported", "")
 
     monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
-    applied = await service.update_project_uids(dry_run=False)
-    assert calls[0][-4] == "--script"
-    assert calls[0][-3].endswith("uid_gen.gd")
-    assert calls[0][-2:] == ["--", "1"]
-    assert calls[-1] == [
-        "/fake/godot",
-        "--headless",
-        "--path",
-        str(project),
-        "--import",
+    reports: list[tuple[float, float | None, str | None]] = []
+
+    async def progress(
+        current: float, total: float | None, message: str | None
+    ) -> None:
+        reports.append((current, total, message))
+
+    applied = await service.update_project_uids(dry_run=False, progress=progress)
+    assert reports[0][0] == 1.0
+    assert reports[-1][0] == 4.0
+    assert reports[-1][1] == 4.0
+    assert calls == [
+        [
+            "/fake/godot",
+            "--headless",
+            "--path",
+            str(project),
+            "--import",
+        ]
     ]
     assert applied["ok"] is True
     assert applied["dry_run"] is False
@@ -152,7 +172,9 @@ async def test_update_project_uids_dry_run_and_apply(
     assert applied["missing_uids_after"] == []
     assert applied["updated_count"] == 2
     scene_text = (project / "scene.tscn").read_text()
-    assert '[gd_scene format=3 uid="uid://scene789"]' in scene_text
+    match = re.search(r'^\[gd_scene format=3 uid="(uid://[a-z0-9]+)"\]', scene_text)
+    assert match is not None
+    assert re.fullmatch(r"uid://[a-y0-8]+", match.group(1))
 
     with pytest.raises(GdmcpError) as exc:
         await service.update_project_uids(dry_run="yes")  # type: ignore[arg-type]
@@ -163,11 +185,25 @@ async def test_update_project_uids_dry_run_and_apply(
 
     (project / "broken_scene.tscn").write_text("[gd_scene format=3]\n")
 
-    async def bad_helper(args: list[str], **kwargs: object) -> CommandResult:
+    async def failed_import(args: list[str], **kwargs: object) -> CommandResult:
         del args, kwargs
-        return CommandResult(1, "", "helper failed")
+        return CommandResult(1, "", "import failed")
 
-    monkeypatch.setattr("gdmcp.uid.run_command", bad_helper)
-    with pytest.raises(GdmcpError) as exc:
-        await service.update_project_uids(dry_run=False)
-    assert exc.value.code is ErrorCode.GODOT_ERROR
+    monkeypatch.setattr("gdmcp.uid.run_command", failed_import)
+    failed = await service.update_project_uids(dry_run=False)
+    assert failed["ok"] is False
+    assert failed["returncode"] == 1
+    assert "res://broken_scene.tscn" in failed["updated"]
+
+
+def test_encode_uid_matches_godot_format() -> None:
+    assert encode_uid(0) == "uid://a"
+    assert encode_uid(1) == "uid://b"
+    assert encode_uid(35) == "uid://bb"
+    assert encode_uid(36) == "uid://bc"
+    assert encode_uid(100) == "uid://c7"
+    assert encode_uid(1000) == "uid://4o"
+    with pytest.raises(ValueError):
+        encode_uid(-1)
+    with pytest.raises(ValueError):
+        encode_uid(1 << 63)

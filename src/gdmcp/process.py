@@ -1,5 +1,6 @@
 import asyncio
 import codecs
+import logging
 import math
 import os
 import signal
@@ -18,6 +19,7 @@ DEFAULT_MAX_OUTPUT_LINES = 2000
 DEFAULT_KILL_GRACE = 2.0
 KILL_WAIT_SECONDS = 5.0
 READ_CHUNK_BYTES = 4096
+logger = logging.getLogger(__name__)
 _CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 _SIGKILL: int | None = cast(int | None, getattr(signal, "SIGKILL", None))
 
@@ -151,6 +153,7 @@ class ManagedProcess:
                 "Process pipes were not created",
                 hint="Report this as a bug.",
             )
+        logger.debug("started process %s pid=%s", command[0], proc.pid)
         instance = cls(proc, buffer)
         if os.name == "nt":
             instance._job = WindowsJob(proc.pid)
@@ -208,6 +211,7 @@ class ManagedProcess:
             raise _invalid(f"grace must be finite and at least 0, got {grace!r}")
         if self._done.is_set():
             return await self.wait()
+        logger.debug("stopping process %s", self.pid)
 
         if os.name == "posix":
             sigkill = _SIGKILL

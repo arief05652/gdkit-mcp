@@ -9,6 +9,7 @@ from .godot import detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject, JsonValue
 from .paths import resolve_project_path, to_res_path
 from .process import ManagedProcess, ProcessManager, run_command
+from .progress import ProgressCallback, report_progress
 from .project import require_project_root, resolve_root, walk_project_files
 
 ProcessKind = Literal["game", "editor"]
@@ -200,6 +201,7 @@ class ProcessService:
         timeout: float | None = None,
         max_bytes: int | None = None,
         process: str = "game",
+        progress: ProgressCallback | None = None,
     ) -> JsonObject:
         root = require_project_root(resolve_root(self._settings, project_path))
         kind = _validate_kind(process)
@@ -209,14 +211,16 @@ class ProcessService:
         proc = self._require_process(root, kind)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait_timeout
-        first_page: JsonObject | None = None
+        last_reported = -1.0
+        await report_progress(progress, 0.0, wait_timeout, "Waiting for output")
         while True:
             scan_cursor = cursor
+            current_data: JsonObject = {}
             while True:
                 page = proc.buffer.read(scan_cursor, max_bytes=max_bytes)
                 data = page.to_dict()
-                if first_page is None:
-                    first_page = data
+                if not current_data:
+                    current_data = data
                 matched = (
                     bool(page.entries)
                     if pattern is None
@@ -224,23 +228,35 @@ class ProcessService:
                 )
                 if matched:
                     result = self._output_result(proc, data, project_path=root, kind=kind)
-                    result.update({"matched": True, "timed_out": False, "process_exited": not proc.is_running})
+                    result.update(
+                        {
+                            "matched": True,
+                            "timed_out": False,
+                            "process_exited": not proc.is_running,
+                        }
+                    )
+                    await report_progress(
+                        progress, wait_timeout, wait_timeout, "Output matched"
+                    )
                     return result
                 if page.has_more:
                     scan_cursor = page.cursor
                     continue
                 break
-            if first_page is None:
-                first_page = proc.buffer.read(cursor, max_bytes=max_bytes).to_dict()
             if not proc.is_running:
-                result = self._output_result(proc, first_page, project_path=root, kind=kind)
+                result = self._output_result(proc, current_data, project_path=root, kind=kind)
                 result.update({"matched": False, "timed_out": False, "process_exited": True})
                 return result
             remaining = deadline - loop.time()
             if remaining <= 0:
-                result = self._output_result(proc, first_page, project_path=root, kind=kind)
+                result = self._output_result(proc, current_data, project_path=root, kind=kind)
                 result.update({"matched": False, "timed_out": True, "process_exited": False})
+                await report_progress(progress, wait_timeout, wait_timeout, "Timed out")
                 return result
+            elapsed = wait_timeout - remaining
+            if elapsed - last_reported >= 0.25:
+                await report_progress(progress, elapsed, wait_timeout, "Waiting for output")
+                last_reported = elapsed
             await asyncio.sleep(min(0.05, remaining))
 
     async def _check_script(
@@ -274,6 +290,7 @@ class ProcessService:
         *,
         script_path: str | None = None,
         timeout: float | None = None,
+        progress: ProgressCallback | None = None,
     ) -> JsonObject:
         root = require_project_root(resolve_root(self._settings, project_path))
         binary, version = await self._binary()
@@ -313,9 +330,13 @@ class ProcessService:
             )
             scripts = list(walk.files)
             truncated_walk = walk.truncated
+        total = len(scripts)
         checked = 0
+        if total == 0:
+            await report_progress(progress, 1.0, 1.0, "No GDScript files to check")
         for script in scripts:
             label = to_res_path(root, script)
+            await report_progress(progress, float(checked), float(total), f"Checking {label}")
             returncode, stdout, stderr = await self._check_script(
                 root,
                 binary,
@@ -323,6 +344,7 @@ class ProcessService:
                 check_timeout,
             )
             checked += 1
+            await report_progress(progress, float(checked), float(total), f"Checked {label}")
             if returncode != 0:
                 return {
                     "ok": False,
@@ -335,7 +357,7 @@ class ProcessService:
                     "godot_version": version,
                     "truncated": truncated_walk,
                 }
-        result: JsonObject = {
+        return {
             "ok": True,
             "returncode": 0,
             "script_path": single_label,
@@ -344,10 +366,8 @@ class ProcessService:
             "stdout": "",
             "stderr": "",
             "godot_version": version,
+            "truncated": truncated_walk,
         }
-        if script_path is None:
-            result["truncated"] = truncated_walk
-        return result
 
     def process_status(self, project_path: str | None = None) -> JsonObject:
         root = require_project_root(resolve_root(self._settings, project_path))

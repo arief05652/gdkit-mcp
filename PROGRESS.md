@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 3 selesai (project, proses, dan file), lanjut Fase 4 (kualitas MCP dan rilis).
+Status: Fase 0-4 selesai. Semua tool, test, CI, dan dokumentasi siap.
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -21,7 +21,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - `get_project_info` memakai cache TTL 5 detik dan bisa dipaksa refresh.
 - `read_file`/`write_file`/`edit_file` hanya di dalam project, menolak `.godot` dan `.cs`, menulis atomik, dan mempertahankan line ending.
 - `run_headless_check` menjalankan `godot --headless --check-only --script` per file GDScript dan memakai exit code.
-- Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run. Eksekusi membuat sidecar `.uid` lewat `--import` dan menyisipkan `uid=` ke header `.tscn`/`.tres` yang belum punya UID, lalu `--import` memperbarui cache.
+- Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run. UID teks dibuat di Python dengan encoding Godot, disisipkan ke header `.tscn`/`.tres`, lalu `--import` membuat sidecar `.uid` script/shader dan memperbarui cache. Hanya header file yang dibaca untuk UID embedded, bukan referensi `ext_resource`.
 
 ## Fase 0: Setup
 
@@ -63,14 +63,18 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] `run_headless_check` (GDScript)
 - [x] `get_uid`, `update_project_uids` (4.4+, dry-run default)
 - [x] Unit test project/file/process/UID dan integration test Godot (output game, headless check, UID dengan Godot 4.4+; 4.3 skip UID)
+- [x] Perbaikan lanjutan: paging `wait_for_output`, iterasi peer daemon, deteksi UID header-only, validasi sidecar, dan encoding UID Python
 
 ## Fase 4: Kualitas MCP dan rilis
 
-- [ ] Tool annotations, `outputSchema`, `structuredContent`
-- [ ] Progress notification untuk operasi panjang
-- [ ] Cleanup SIGINT, SIGTERM, SIGHUP
+- [x] Tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) untuk semua tool
+- [x] `outputSchema` eksplisit dan `structuredContent` untuk semua tool
+- [x] Progress notification untuk `run_headless_check`, `update_project_uids`, dan `wait_for_output`
+- [x] Cleanup SIGINT, SIGTERM, SIGHUP dengan shutdown bersih process dan daemon
+- [x] Versi server dari metadata package
 - [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows, plus integration test Godot 4.3 dan 4.8 di semua OS (workflow siap, menunggu run GitHub pertama)
-- [ ] Dokumentasi penggunaan dan konfigurasi MCP client
+- [x] Dokumentasi penggunaan dan konfigurasi MCP client
+- [x] Build wheel memuat `daemon.gd` dan `py.typed`
 
 ## Di luar scope
 

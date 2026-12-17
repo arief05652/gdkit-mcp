@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import secrets
 import socket
@@ -18,6 +19,7 @@ from .process import ManagedProcess
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 _DAEMON_SCRIPT = Path(__file__).resolve().parent / "daemon.gd"
+logger = logging.getLogger(__name__)
 
 
 class _DaemonDisconnected(Exception):
@@ -156,6 +158,13 @@ class GodotDaemon:
         try:
             info = await self.request("hello", {})
         except GdmcpError:
+            if self._process is None or not self._process.is_running:
+                return {
+                    "running": False,
+                    "pid": None,
+                    "project_path": str(self.project_root),
+                    "closed": self._closed,
+                }
             info = dict(self._handshake) if self._handshake is not None else {}
         result: JsonObject = dict(info)
         result.update(
@@ -227,6 +236,7 @@ class GodotDaemon:
         return True
 
     async def _start(self) -> None:
+        logger.debug("starting daemon for %s", self.project_root)
         if not (self.project_root / "project.godot").is_file():
             raise GdmcpError(
                 ErrorCode.NOT_FOUND,
@@ -361,6 +371,7 @@ class GodotDaemon:
             ) from exc
 
     async def _request_once(self, method: str, params: JsonObject) -> JsonObject:
+        logger.debug("daemon request %s for %s", method, self.project_root)
         reader = self._reader
         writer = self._writer
         token = self._token
@@ -414,6 +425,7 @@ class GodotDaemon:
                 pass
 
     async def _stop_process(self) -> None:
+        logger.debug("stopping daemon for %s", self.project_root)
         self._remember_output()
         await self._drop_connection()
         process = self._process

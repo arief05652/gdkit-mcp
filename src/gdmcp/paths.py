@@ -135,7 +135,7 @@ def resolve_project_path(
         )
 
     relative = resolved.relative_to(root_resolved)
-    if deny_godot_dir and relative.parts and relative.parts[0] == ".godot":
+    if deny_godot_dir and relative.parts and relative.parts[0].lower() == ".godot":
         raise GdmcpError(
             ErrorCode.INVALID_ARGUMENT,
             "Path inside .godot is managed by Godot",

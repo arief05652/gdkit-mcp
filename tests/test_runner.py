@@ -204,6 +204,39 @@ async def test_wait_for_output_pattern_timeout_and_exit(
     assert exited["process_exited"] is True
 
 
+async def test_wait_for_output_timeout_returns_latest_output_and_progress(
+    project: Path, fake_manager: FakeManager, service: ProcessService
+) -> None:
+    await service.run_project()
+    process = fake_manager.processes[f"game:{project}"]
+    reports: list[tuple[float, float | None, str | None]] = []
+
+    async def progress(
+        current: float, total: float | None, message: str | None
+    ) -> None:
+        reports.append((current, total, message))
+
+    async def emit() -> None:
+        await asyncio.sleep(0.05)
+        process.buffer.append(StreamName.STDOUT, "still working\n")
+
+    task = asyncio.create_task(emit())
+    timed_out = await service.wait_for_output(
+        pattern="never",
+        timeout=0.2,
+        progress=progress,
+    )
+    await task
+    assert timed_out["matched"] is False
+    assert timed_out["timed_out"] is True
+    entries = timed_out["entries"]
+    assert isinstance(entries, list)
+    assert [entry["text"] for entry in entries if isinstance(entry, dict)] == ["still working"]
+    assert reports
+    assert reports[-1][0] == 0.2
+    assert reports[-1][1] == 0.2
+
+
 async def test_run_headless_check_script_and_project(
     project: Path,
     service: ProcessService,
@@ -244,9 +277,18 @@ async def test_run_headless_check_script_and_project(
     assert project_check["truncated"] is False
 
     returncodes.clear()
-    all_good = await service.run_headless_check()
+    reports: list[tuple[float, float | None, str | None]] = []
+
+    async def progress(
+        current: float, total: float | None, message: str | None
+    ) -> None:
+        reports.append((current, total, message))
+
+    all_good = await service.run_headless_check(progress=progress)
     assert all_good["ok"] is True
     assert all_good["scripts_checked"] == 3
+    assert reports[-1][0] == 3.0
+    assert reports[-1][1] == 3.0
 
     with pytest.raises(GdmcpError) as exc:
         await service.run_headless_check(script_path="bad.cs")
