@@ -225,3 +225,142 @@ class EditResourceResult(TypedDict):
     path: str
     resource_type: str
     saved: bool
+
+
+class DeleteFileResult(TypedDict):
+    path: str
+    deleted: bool
+
+
+class MoveFileResult(TypedDict):
+    source: str
+    destination: str
+    moved: bool
+
+
+class RenameNodeResult(TypedDict):
+    old_path: str
+    node_path: str
+    name: str
+    dirty: bool
+
+
+class DuplicateNodeResult(TypedDict):
+    source: str
+    node_path: str
+    dirty: bool
+
+
+class ReparentNodeResult(TypedDict):
+    old_path: str
+    node_path: str
+    parent: str
+    dirty: bool
+
+
+class SetNodePropertiesResult(TypedDict):
+    updates: list[JsonObject]
+    dirty: bool
+
+
+class AddNodeGroupResult(TypedDict):
+    node_path: str
+    group: str
+    groups: list[str]
+    dirty: bool
+
+
+class RemoveNodeGroupResult(TypedDict):
+    node_path: str
+    group: str
+    groups: list[str]
+    removed: bool
+    dirty: bool
+
+
+class ConnectSignalResult(TypedDict):
+    source: str
+    signal: str
+    target: str
+    method: str
+    connected: bool
+    dirty: bool
+
+
+class DisconnectSignalResult(TypedDict):
+    source: str
+    signal: str
+    target: str
+    method: str
+    disconnected: bool
+    dirty: bool
+
+
+class DeleteSceneResult(TypedDict):
+    scene_path: str
+    deleted: bool
+    closed: bool
+    dirty: bool
+
+
+class ProjectSettingResult(TypedDict):
+    key: str
+    exists: bool
+    value: JsonValue
+
+
+class SetProjectSettingResult(TypedDict):
+    key: str
+    value: JsonValue
+    saved: bool
+
+
+class SetInputActionResult(TypedDict):
+    action: str
+    deadzone: float
+    events: int
+    saved: bool
+
+
+class RemoveInputActionResult(TypedDict):
+    action: str
+    removed: bool
+    saved: bool
+
+
+class GetInputActionResult(TypedDict):
+    action: str
+    exists: bool
+    deadzone: float | None
+    events: list[JsonObject] | None
+
+
+class SetAutoloadResult(TypedDict):
+    name: str
+    path: str
+    enabled: bool
+    saved: bool
+
+
+class RemoveAutoloadResult(TypedDict):
+    name: str
+    removed: bool
+    saved: bool
+
+
+class ListAutoloadsResult(TypedDict):
+    autoloads: list[JsonObject]
+    count: int
+
+
+class SendInputResult(TypedDict):
+    sent: int
+    process: str
+
+
+class ScreenshotResult(TypedDict):
+    path: str
+    absolute_path: str
+    width: int
+    height: int
+    bytes: int

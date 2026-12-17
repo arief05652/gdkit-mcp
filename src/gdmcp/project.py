@@ -204,6 +204,17 @@ class ProjectService:
         self._cache_ttl = info_cache_ttl
         self._info_cache: dict[Path, tuple[float, JsonObject]] = {}
 
+    def invalidate(self, project_path: str | None = None) -> None:
+        if project_path is None:
+            if self._settings.project_path is not None:
+                self._info_cache.pop(self._settings.project_path, None)
+            return
+        try:
+            root = resolve_project_root(project_path)
+        except GdmcpError:
+            return
+        self._info_cache.pop(root, None)
+
     async def list_projects(
         self,
         root_path: str | None = None,

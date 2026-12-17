@@ -156,13 +156,27 @@ class SceneService:
         project_path: str | None = None,
         *,
         include_properties: bool = True,
+        node_path: str | None = None,
+        properties: Sequence[str] | None = None,
     ) -> JsonObject:
         root = self._root(project_path)
-        return await self._manager.request(
-            root,
-            "get_scene_tree",
-            {"include_properties": include_properties},
-        )
+        if not isinstance(include_properties, bool):
+            raise _invalid("include_properties must be a boolean")
+        params: JsonObject = {"include_properties": include_properties}
+        if node_path is not None:
+            params["node_path"] = _validate_node_path(node_path)
+        if properties is not None:
+            if isinstance(properties, (str, bytes)) or not isinstance(properties, Sequence):
+                raise _invalid("properties must be a list of property names or null")
+            names: list[JsonValue] = []
+            for index, item in enumerate(properties):
+                if not isinstance(item, str) or not item or "\x00" in item:
+                    raise _invalid(
+                        f"properties[{index}] must be a non-empty string without NUL characters"
+                    )
+                names.append(item)
+            params["properties"] = names
+        return await self._manager.request(root, "get_scene_tree", params)
 
     async def create_scene(
         self,
@@ -275,6 +289,197 @@ class SceneService:
         }
         return await self._manager.request(root, "set_node_property", params)
 
+    async def set_node_properties(
+        self,
+        updates: Sequence[Mapping[str, object]],
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if isinstance(updates, (str, bytes)) or not isinstance(updates, Sequence):
+            raise _invalid("updates must be a list of property updates")
+        if not updates:
+            raise _invalid("updates must not be empty")
+        allowed = {"node_path", "name", "value"}
+        parsed_updates: list[JsonValue] = []
+        for index, raw_update in enumerate(updates):
+            if not isinstance(raw_update, Mapping):
+                raise _invalid(f"updates[{index}] must be an object")
+            update = raw_update
+            extra = sorted(set(update) - allowed)
+            if extra:
+                raise _invalid(
+                    f"Unexpected key(s) in updates[{index}]: {', '.join(extra)}",
+                    hint="Use node_path, name, and value.",
+                )
+            if "node_path" not in update or "name" not in update or "value" not in update:
+                raise _invalid(f"updates[{index}] needs node_path, name, and value")
+            name = update["name"]
+            if not isinstance(name, str) or not name or "\x00" in name:
+                raise _invalid(f"updates[{index}].name must be a non-empty string")
+            parsed_updates.append(
+                {
+                    "node_path": _validate_node_path(update["node_path"]),
+                    "name": name,
+                    "value": parse_property_value(update["value"], project_root=root),
+                }
+            )
+        return await self._manager.request(
+            root,
+            "set_node_properties",
+            {"updates": parsed_updates},
+        )
+
+    async def rename_node(
+        self,
+        node_path: str,
+        new_name: str,
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        params: JsonObject = {
+            "node_path": _validate_node_path(node_path),
+            "new_name": _validate_node_name(new_name),
+        }
+        return await self._manager.request(root, "rename_node", params)
+
+    async def duplicate_node(
+        self,
+        node_path: str,
+        project_path: str | None = None,
+        *,
+        new_name: str | None = None,
+        parent: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        params: JsonObject = {"node_path": _validate_node_path(node_path)}
+        if new_name is not None:
+            params["new_name"] = _validate_node_name(new_name)
+        if parent is not None:
+            params["parent"] = _validate_node_path(parent)
+        return await self._manager.request(root, "duplicate_node", params)
+
+    async def reparent_node(
+        self,
+        node_path: str,
+        new_parent: str,
+        project_path: str | None = None,
+        *,
+        new_name: str | None = None,
+        keep_global_transform: bool = True,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(keep_global_transform, bool):
+            raise _invalid("keep_global_transform must be a boolean")
+        params: JsonObject = {
+            "node_path": _validate_node_path(node_path),
+            "new_parent": _validate_node_path(new_parent),
+            "keep_global_transform": keep_global_transform,
+        }
+        if new_name is not None:
+            params["new_name"] = _validate_node_name(new_name)
+        return await self._manager.request(root, "reparent_node", params)
+
+    async def add_node_group(
+        self,
+        node_path: str,
+        group: str,
+        project_path: str | None = None,
+        *,
+        persistent: bool = True,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(group, str) or not group or "\x00" in group:
+            raise _invalid("group must be a non-empty string without NUL characters")
+        if not isinstance(persistent, bool):
+            raise _invalid("persistent must be a boolean")
+        params: JsonObject = {
+            "node_path": _validate_node_path(node_path),
+            "group": group,
+            "persistent": persistent,
+        }
+        return await self._manager.request(root, "add_node_group", params)
+
+    async def remove_node_group(
+        self,
+        node_path: str,
+        group: str,
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(group, str) or not group or "\x00" in group:
+            raise _invalid("group must be a non-empty string without NUL characters")
+        params: JsonObject = {
+            "node_path": _validate_node_path(node_path),
+            "group": group,
+        }
+        return await self._manager.request(root, "remove_node_group", params)
+
+    async def connect_signal(
+        self,
+        source_path: str,
+        signal_name: str,
+        target_path: str,
+        method_name: str,
+        project_path: str | None = None,
+        *,
+        persistent: bool = True,
+        deferred: bool = False,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(signal_name, str) or not signal_name or "\x00" in signal_name:
+            raise _invalid("signal_name must be a non-empty string without NUL characters")
+        if not isinstance(method_name, str) or not method_name or "\x00" in method_name:
+            raise _invalid("method_name must be a non-empty string without NUL characters")
+        if not isinstance(persistent, bool) or not isinstance(deferred, bool):
+            raise _invalid("persistent and deferred must be booleans")
+        params: JsonObject = {
+            "source_path": _validate_node_path(source_path),
+            "signal_name": signal_name,
+            "target_path": _validate_node_path(target_path),
+            "method_name": method_name,
+            "persistent": persistent,
+            "deferred": deferred,
+        }
+        return await self._manager.request(root, "connect_signal", params)
+
+    async def disconnect_signal(
+        self,
+        source_path: str,
+        signal_name: str,
+        target_path: str,
+        method_name: str,
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(signal_name, str) or not signal_name or "\x00" in signal_name:
+            raise _invalid("signal_name must be a non-empty string without NUL characters")
+        if not isinstance(method_name, str) or not method_name or "\x00" in method_name:
+            raise _invalid("method_name must be a non-empty string without NUL characters")
+        params: JsonObject = {
+            "source_path": _validate_node_path(source_path),
+            "signal_name": signal_name,
+            "target_path": _validate_node_path(target_path),
+            "method_name": method_name,
+        }
+        return await self._manager.request(root, "disconnect_signal", params)
+
+    async def delete_scene(
+        self,
+        path: str,
+        project_path: str | None = None,
+        *,
+        discard: bool = False,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(discard, bool):
+            raise _invalid("discard must be a boolean")
+        _, res_path = self._scene_path(root, path, must_exist=True, overwrite=False)
+        return await self._manager.request(
+            root,
+            "delete_scene",
+            {"path": res_path, "discard": discard},
+        )
+
     async def remove_node(
         self,
         node_path: str,
@@ -326,9 +531,16 @@ class SceneService:
         }
         return await self._manager.request(root, "attach_script", params)
 
-    async def save_scene(self, project_path: str | None = None) -> JsonObject:
+    async def save_scene(
+        self,
+        project_path: str | None = None,
+        *,
+        overwrite: bool = False,
+    ) -> JsonObject:
         root = self._root(project_path)
-        return await self._manager.request(root, "save_scene", {})
+        if not isinstance(overwrite, bool):
+            raise _invalid("overwrite must be a boolean")
+        return await self._manager.request(root, "save_scene", {"overwrite": overwrite})
 
     async def save_scene_as(
         self,

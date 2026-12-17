@@ -106,7 +106,7 @@ async def test_reload_and_save_use_current_scene(
     await service.reload_scene(discard=True)
     assert backend.calls[-1][1:] == ("reload_scene", {"discard": True})
     await service.save_scene()
-    assert backend.calls[-1][1:] == ("save_scene", {})
+    assert backend.calls[-1][1:] == ("save_scene", {"overwrite": False})
 
 
 async def test_get_scene_tree_passes_flag(project: Path, backend: FakeBackend, service: SceneService) -> None:
@@ -267,4 +267,160 @@ async def test_create_and_edit_resource(
     assert exc.value.code is ErrorCode.NOT_FOUND
     with pytest.raises(GdmcpError) as exc:
         await service.edit_resource("shapes/box.tres", ["not", "a", "dict"])  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_scene_tree_filters_and_save_overwrite(
+    project: Path, backend: FakeBackend, service: SceneService
+) -> None:
+    await service.get_scene_tree(node_path="./Player", properties=["position", "visible"])
+    assert backend.calls[-1][2] == {
+        "include_properties": True,
+        "node_path": "Player",
+        "properties": ["position", "visible"],
+    }
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree(node_path="../escape")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree(properties=[""])
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree(include_properties="yes")  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    await service.save_scene(overwrite=True)
+    assert backend.calls[-1][1:] == ("save_scene", {"overwrite": True})
+    with pytest.raises(GdmcpError) as exc:
+        await service.save_scene(overwrite="yes")  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_batch_node_properties(
+    project: Path, backend: FakeBackend, service: SceneService
+) -> None:
+    result = await service.set_node_properties(
+        [
+            {
+                "node_path": "./Player",
+                "name": "position",
+                "value": {"type": "Vector2", "value": [1, 2]},
+            },
+            {"node_path": "Enemy", "name": "visible", "value": False},
+        ]
+    )
+    assert result["method"] == "set_node_properties"
+    assert backend.calls[-1][2] == {
+        "updates": [
+            {
+                "node_path": "Player",
+                "name": "position",
+                "value": {"type": "Vector2", "value": [1.0, 2.0]},
+            },
+            {"node_path": "Enemy", "name": "visible", "value": False},
+        ]
+    }
+    for updates in (
+        [],
+        "not-a-list",
+        [{"node_path": "Player", "name": "x"}],
+        [{"node_path": "Player", "name": "", "value": 1}],
+        [{"node_path": "Player", "name": "x", "value": 1, "extra": True}],
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.set_node_properties(updates)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_node_rename_duplicate_reparent_groups_and_signals(
+    project: Path, backend: FakeBackend, service: SceneService
+) -> None:
+    await service.rename_node("./Player", "Hero")
+    assert backend.calls[-1][1:] == (
+        "rename_node",
+        {"node_path": "Player", "new_name": "Hero"},
+    )
+    await service.duplicate_node("Hero", new_name="Hero2", parent=".")
+    assert backend.calls[-1][1:] == (
+        "duplicate_node",
+        {"node_path": "Hero", "new_name": "Hero2", "parent": "."},
+    )
+    await service.reparent_node(
+        "Hero2",
+        "Enemy",
+        new_name="Moved",
+        keep_global_transform=False,
+    )
+    assert backend.calls[-1][1:] == (
+        "reparent_node",
+        {
+            "node_path": "Hero2",
+            "new_parent": "Enemy",
+            "keep_global_transform": False,
+            "new_name": "Moved",
+        },
+    )
+    await service.add_node_group("Hero", "players", persistent=True)
+    assert backend.calls[-1][1:] == (
+        "add_node_group",
+        {"node_path": "Hero", "group": "players", "persistent": True},
+    )
+    await service.remove_node_group("Hero", "players")
+    assert backend.calls[-1][1:] == (
+        "remove_node_group",
+        {"node_path": "Hero", "group": "players"},
+    )
+    await service.connect_signal(
+        "Hero",
+        "ready",
+        "Enemy",
+        "on_ready",
+        persistent=True,
+        deferred=True,
+    )
+    assert backend.calls[-1][1:] == (
+        "connect_signal",
+        {
+            "source_path": "Hero",
+            "signal_name": "ready",
+            "target_path": "Enemy",
+            "method_name": "on_ready",
+            "persistent": True,
+            "deferred": True,
+        },
+    )
+    await service.disconnect_signal("Hero", "ready", "Enemy", "on_ready")
+    assert backend.calls[-1][1:] == (
+        "disconnect_signal",
+        {
+            "source_path": "Hero",
+            "signal_name": "ready",
+            "target_path": "Enemy",
+            "method_name": "on_ready",
+        },
+    )
+    for call in (
+        lambda: service.rename_node("Hero", "Bad/Name"),
+        lambda: service.add_node_group("Hero", ""),
+        lambda: service.connect_signal("Hero", "", "Enemy", "on_ready"),
+        lambda: service.disconnect_signal("Hero", "ready", "Enemy", ""),
+        lambda: service.reparent_node("Hero", ".", keep_global_transform="yes"),
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await call()
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_delete_scene_service(project: Path, backend: FakeBackend, service: SceneService) -> None:
+    (project / "scenes" / "main.tscn").write_text("scene")
+    result = await service.delete_scene("scenes\\main.tscn", discard=True)
+    assert result["method"] == "delete_scene"
+    assert backend.calls[-1][1:] == (
+        "delete_scene",
+        {"path": "res://scenes/main.tscn", "discard": True},
+    )
+    with pytest.raises(GdmcpError) as exc:
+        await service.delete_scene("scenes/missing.tscn")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.delete_scene("scenes/main.tscn", discard="yes")  # type: ignore[arg-type]
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT

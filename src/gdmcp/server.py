@@ -6,6 +6,7 @@ import signal
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, cast
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -20,31 +21,53 @@ from .godot import detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject
 from .progress import ProgressCallback
 from .project import ProjectService, resolve_root
+from .project_settings import ProjectSettingsService
 from .results import (
+    AddNodeGroupResult,
     AddNodeResult,
     AttachScriptResult,
+    ConnectSignalResult,
     CreateResourceResult,
     CreateSceneResult,
     DebugOutputResult,
+    DeleteFileResult,
+    DeleteSceneResult,
+    DisconnectSignalResult,
+    DuplicateNodeResult,
     EditFileResult,
     EditResourceResult,
+    GetInputActionResult,
     GetUidResult,
     GodotStatusResult,
     HeadlessCheckResult,
+    ListAutoloadsResult,
     ListProjectsResult,
     ListResourcesResult,
+    MoveFileResult,
     OpenSceneResult,
     ProcessStartResult,
     ProjectInfoResult,
+    ProjectSettingResult,
     ReadFileResult,
     ReloadSceneResult,
+    RemoveAutoloadResult,
+    RemoveInputActionResult,
+    RemoveNodeGroupResult,
     RemoveNodeResult,
+    RenameNodeResult,
+    ReparentNodeResult,
     RunScriptResult,
     SaveSceneAsResult,
     SaveSceneResult,
     SceneTreeResult,
+    ScreenshotResult,
     SearchProjectResult,
+    SendInputResult,
+    SetAutoloadResult,
+    SetInputActionResult,
+    SetNodePropertiesResult,
     SetNodePropertyResult,
+    SetProjectSettingResult,
     StopProjectResult,
     UpdateUidsResult,
     VersionResult,
@@ -203,7 +226,15 @@ def create_server(
     daemon_manager = manager if manager is not None else DaemonManager(resolved_settings)
     service = SceneService(resolved_settings, daemon_manager)
     project_service = ProjectService(resolved_settings)
-    file_service = FileService(resolved_settings)
+    project_settings_service = ProjectSettingsService(resolved_settings, daemon_manager)
+
+    async def invalidate_script(root: Path, res_path: str) -> None:
+        invalidator = getattr(daemon_manager, "invalidate_script", None)
+        if invalidator is None:
+            return
+        await invalidator(root, res_path)
+
+    file_service = FileService(resolved_settings, on_script_changed=invalidate_script)
     process_service = ProcessService(resolved_settings)
     uid_service = UidService(resolved_settings, daemon_manager)
 
@@ -445,6 +476,50 @@ def create_server(
             raise _tool_error(exc) from exc
 
     @server.tool(
+        name="send_input",
+        description="Inject action, key, mouse motion, or mouse button input into the running game.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
+    )
+    async def send_input(
+        events: list[dict[str, object]],
+        project_path: str | None = None,
+    ) -> SendInputResult:
+        try:
+            return cast(
+                SendInputResult,
+                await process_service.send_input(events, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="take_screenshot",
+        description="Capture the running game viewport to a PNG inside the project.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
+    )
+    async def take_screenshot(
+        project_path: str | None = None,
+        path: str | None = None,
+    ) -> ScreenshotResult:
+        try:
+            return cast(
+                ScreenshotResult,
+                await process_service.take_screenshot(project_path, path=path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
         name="stop_project",
         description="Stop the tracked game, editor, or both processes with escalation.",
         annotations=_annotations(
@@ -616,6 +691,55 @@ def create_server(
             raise _tool_error(exc) from exc
 
     @server.tool(
+        name="delete_file",
+        description="Delete a text or resource file inside the project.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def delete_file(
+        path: str,
+        project_path: str | None = None,
+    ) -> DeleteFileResult:
+        try:
+            return cast(
+                DeleteFileResult,
+                await file_service.delete_file(path, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="move_file",
+        description="Move or rename a file inside the project.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def move_file(
+        path: str,
+        destination: str,
+        project_path: str | None = None,
+        overwrite: bool = False,
+    ) -> MoveFileResult:
+        try:
+            return cast(
+                MoveFileResult,
+                await file_service.move_file(
+                    path,
+                    destination,
+                    project_path,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
         name="search_project",
         description="Search project text files for a literal string or regular expression.",
         annotations=_annotations(
@@ -668,6 +792,193 @@ def create_server(
             return cast(
                 ListResourcesResult,
                 await file_service.list_resources(project_path, max_results=max_results),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_project_setting",
+        description="Read one project.godot setting through Godot ProjectSettings.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def get_project_setting(
+        key: str,
+        project_path: str | None = None,
+    ) -> ProjectSettingResult:
+        try:
+            return cast(
+                ProjectSettingResult,
+                await project_settings_service.get_project_setting(key, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="set_project_setting",
+        description="Set one project.godot setting using a typed or plain JSON value.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def set_project_setting(
+        key: str,
+        value: object,
+        project_path: str | None = None,
+    ) -> SetProjectSettingResult:
+        try:
+            project_service.invalidate(project_path)
+            return cast(
+                SetProjectSettingResult,
+                await project_settings_service.set_project_setting(key, value, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_input_action",
+        description="Return one input map action and its event bindings.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def get_input_action(
+        action: str,
+        project_path: str | None = None,
+    ) -> GetInputActionResult:
+        try:
+            return cast(
+                GetInputActionResult,
+                await project_settings_service.get_input_action(action, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="set_input_action",
+        description="Create or replace one input map action and its event bindings.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def set_input_action(
+        action: str,
+        events: list[dict[str, object]],
+        project_path: str | None = None,
+        deadzone: float = 0.5,
+    ) -> SetInputActionResult:
+        try:
+            project_service.invalidate(project_path)
+            return cast(
+                SetInputActionResult,
+                await project_settings_service.set_input_action(
+                    action,
+                    events,
+                    project_path,
+                    deadzone=deadzone,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="remove_input_action",
+        description="Remove one input map action from project.godot.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def remove_input_action(
+        action: str,
+        project_path: str | None = None,
+    ) -> RemoveInputActionResult:
+        try:
+            project_service.invalidate(project_path)
+            return cast(
+                RemoveInputActionResult,
+                await project_settings_service.remove_input_action(action, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="set_autoload",
+        description="Add or replace a GDScript autoload in project.godot.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def set_autoload(
+        name: str,
+        path: str,
+        project_path: str | None = None,
+        enabled: bool = True,
+    ) -> SetAutoloadResult:
+        try:
+            project_service.invalidate(project_path)
+            return cast(
+                SetAutoloadResult,
+                await project_settings_service.set_autoload(
+                    name,
+                    path,
+                    project_path,
+                    enabled=enabled,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="remove_autoload",
+        description="Remove an autoload from project.godot.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def remove_autoload(
+        name: str,
+        project_path: str | None = None,
+    ) -> RemoveAutoloadResult:
+        try:
+            project_service.invalidate(project_path)
+            return cast(
+                RemoveAutoloadResult,
+                await project_settings_service.remove_autoload(name, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="list_autoloads",
+        description="List autoload entries configured in project.godot.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def list_autoloads(
+        project_path: str | None = None,
+    ) -> ListAutoloadsResult:
+        try:
+            return cast(
+                ListAutoloadsResult,
+                await project_settings_service.list_autoloads(project_path),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -784,6 +1095,8 @@ def create_server(
     async def get_scene_tree(
         project_path: str | None = None,
         include_properties: bool = True,
+        node_path: str | None = None,
+        properties: list[str] | None = None,
     ) -> SceneTreeResult:
         try:
             return cast(
@@ -791,6 +1104,8 @@ def create_server(
                 await service.get_scene_tree(
                     project_path,
                     include_properties=include_properties,
+                    node_path=node_path,
+                    properties=properties,
                 ),
             )
         except GdmcpError as exc:
@@ -916,6 +1231,27 @@ def create_server(
             raise _tool_error(exc) from exc
 
     @server.tool(
+        name="set_node_properties",
+        description="Set multiple node properties atomically in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def set_node_properties(
+        updates: list[dict[str, object]],
+        project_path: str | None = None,
+    ) -> SetNodePropertiesResult:
+        try:
+            return cast(
+                SetNodePropertiesResult,
+                await service.set_node_properties(updates, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
         name="remove_node",
         description="Remove a node and its children from the working-copy scene.",
         annotations=_annotations(
@@ -929,6 +1265,86 @@ def create_server(
             return cast(
                 RemoveNodeResult,
                 await service.remove_node(node_path, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="rename_node",
+        description="Rename a node in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def rename_node(
+        node_path: str,
+        new_name: str,
+        project_path: str | None = None,
+    ) -> RenameNodeResult:
+        try:
+            return cast(
+                RenameNodeResult,
+                await service.rename_node(node_path, new_name, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="duplicate_node",
+        description="Duplicate a node and its children in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def duplicate_node(
+        node_path: str,
+        project_path: str | None = None,
+        new_name: str | None = None,
+        parent: str | None = None,
+    ) -> DuplicateNodeResult:
+        try:
+            return cast(
+                DuplicateNodeResult,
+                await service.duplicate_node(
+                    node_path,
+                    project_path,
+                    new_name=new_name,
+                    parent=parent,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="reparent_node",
+        description="Move a node under a new parent in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def reparent_node(
+        node_path: str,
+        new_parent: str,
+        project_path: str | None = None,
+        new_name: str | None = None,
+        keep_global_transform: bool = True,
+    ) -> ReparentNodeResult:
+        try:
+            return cast(
+                ReparentNodeResult,
+                await service.reparent_node(
+                    node_path,
+                    new_parent,
+                    project_path,
+                    new_name=new_name,
+                    keep_global_transform=keep_global_transform,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -951,6 +1367,120 @@ def create_server(
             return cast(
                 AttachScriptResult,
                 await service.attach_script(node_path, script_path, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="add_node_group",
+        description="Add a node to a persistent group in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def add_node_group(
+        node_path: str,
+        group: str,
+        project_path: str | None = None,
+        persistent: bool = True,
+    ) -> AddNodeGroupResult:
+        try:
+            return cast(
+                AddNodeGroupResult,
+                await service.add_node_group(
+                    node_path,
+                    group,
+                    project_path,
+                    persistent=persistent,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="remove_node_group",
+        description="Remove a node from a group in the working-copy scene.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def remove_node_group(
+        node_path: str,
+        group: str,
+        project_path: str | None = None,
+    ) -> RemoveNodeGroupResult:
+        try:
+            return cast(
+                RemoveNodeGroupResult,
+                await service.remove_node_group(node_path, group, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="connect_signal",
+        description="Connect a node signal to a method on another node.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def connect_signal(
+        source_path: str,
+        signal_name: str,
+        target_path: str,
+        method_name: str,
+        project_path: str | None = None,
+        persistent: bool = True,
+        deferred: bool = False,
+    ) -> ConnectSignalResult:
+        try:
+            return cast(
+                ConnectSignalResult,
+                await service.connect_signal(
+                    source_path,
+                    signal_name,
+                    target_path,
+                    method_name,
+                    project_path,
+                    persistent=persistent,
+                    deferred=deferred,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="disconnect_signal",
+        description="Disconnect a signal connection between two nodes.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def disconnect_signal(
+        source_path: str,
+        signal_name: str,
+        target_path: str,
+        method_name: str,
+        project_path: str | None = None,
+    ) -> DisconnectSignalResult:
+        try:
+            return cast(
+                DisconnectSignalResult,
+                await service.disconnect_signal(
+                    source_path,
+                    signal_name,
+                    target_path,
+                    method_name,
+                    project_path,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -1016,11 +1546,14 @@ def create_server(
             idempotent=True,
         ),
     )
-    async def save_scene(project_path: str | None = None) -> SaveSceneResult:
+    async def save_scene(
+        project_path: str | None = None,
+        overwrite: bool = False,
+    ) -> SaveSceneResult:
         try:
             return cast(
                 SaveSceneResult,
-                await service.save_scene(project_path),
+                await service.save_scene(project_path, overwrite=overwrite),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -1043,6 +1576,28 @@ def create_server(
             return cast(
                 SaveSceneAsResult,
                 await service.save_scene_as(path, project_path, overwrite=overwrite),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="delete_scene",
+        description="Delete a scene file and close it if it is the active working copy.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def delete_scene(
+        path: str,
+        project_path: str | None = None,
+        discard: bool = False,
+    ) -> DeleteSceneResult:
+        try:
+            return cast(
+                DeleteSceneResult,
+                await service.delete_scene(path, project_path, discard=discard),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc

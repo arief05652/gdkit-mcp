@@ -479,6 +479,17 @@ class DaemonManager:
         daemon = await self.get(project_root)
         return await daemon.request(method, params)
 
+    async def invalidate_script(self, project_root: Path, res_path: str) -> None:
+        root = resolve_project_root(project_root)
+        async with self._lock:
+            daemon = self._daemons.get(root)
+        if daemon is None or daemon.closed:
+            return
+        try:
+            await daemon.request("invalidate_script", {"path": res_path})
+        except GdmcpError:
+            logger.debug("daemon script cache invalidation failed for %s", res_path)
+
     async def status(self, project_root: Path) -> JsonObject:
         root = resolve_project_root(project_root)
         async with self._lock:

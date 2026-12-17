@@ -61,14 +61,26 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "run_project",
         "run_scene",
         "run_script",
+        "send_input",
+        "take_screenshot",
         "stop_project",
         "get_debug_output",
         "wait_for_output",
         "read_file",
         "write_file",
         "edit_file",
+        "delete_file",
+        "move_file",
         "search_project",
         "list_resources",
+        "get_project_setting",
+        "set_project_setting",
+        "get_input_action",
+        "set_input_action",
+        "remove_input_action",
+        "set_autoload",
+        "remove_autoload",
+        "list_autoloads",
         "run_headless_check",
         "get_uid",
         "update_project_uids",
@@ -78,12 +90,21 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "reload_scene",
         "add_node",
         "set_node_property",
+        "set_node_properties",
         "remove_node",
+        "rename_node",
+        "duplicate_node",
+        "reparent_node",
+        "add_node_group",
+        "remove_node_group",
+        "connect_signal",
+        "disconnect_signal",
         "attach_script",
         "create_resource",
         "edit_resource",
         "save_scene",
         "save_scene_as",
+        "delete_scene",
     }
 
 
@@ -152,7 +173,7 @@ async def test_server_annotations_schemas_version_and_progress(
     assert server._mcp_server.version == "0.1.0"
 
     tools = await server.list_tools()
-    assert len(tools) == 31
+    assert len(tools) == 52
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.readOnlyHint is not None
@@ -300,6 +321,99 @@ class ContractBackend(FakeBackend):
                 "resource_type": "RectangleShape2D",
                 "saved": True,
             }
+        if method == "set_node_properties":
+            return {"updates": values["updates"], "dirty": True}
+        if method == "rename_node":
+            return {
+                "old_path": values["node_path"],
+                "node_path": values["new_name"],
+                "name": values["new_name"],
+                "dirty": True,
+            }
+        if method == "duplicate_node":
+            return {
+                "source": values["node_path"],
+                "node_path": "Player2",
+                "dirty": True,
+            }
+        if method == "reparent_node":
+            return {
+                "old_path": values["node_path"],
+                "node_path": "Parent/Player",
+                "parent": values["new_parent"],
+                "dirty": True,
+            }
+        if method == "add_node_group":
+            return {
+                "node_path": values["node_path"],
+                "group": values["group"],
+                "groups": [values["group"]],
+                "dirty": True,
+            }
+        if method == "remove_node_group":
+            return {
+                "node_path": values["node_path"],
+                "group": values["group"],
+                "groups": [],
+                "removed": True,
+                "dirty": True,
+            }
+        if method == "connect_signal":
+            return {
+                "source": values["source_path"],
+                "signal": values["signal_name"],
+                "target": values["target_path"],
+                "method": values["method_name"],
+                "connected": True,
+                "dirty": True,
+            }
+        if method == "disconnect_signal":
+            return {
+                "source": values["source_path"],
+                "signal": values["signal_name"],
+                "target": values["target_path"],
+                "method": values["method_name"],
+                "disconnected": True,
+                "dirty": True,
+            }
+        if method == "delete_scene":
+            return {
+                "scene_path": values["path"],
+                "deleted": True,
+                "closed": False,
+                "dirty": False,
+            }
+        if method == "get_project_setting":
+            return {"key": values["key"], "exists": True, "value": "Contract"}
+        if method == "set_project_setting":
+            return {"key": values["key"], "value": values["value"], "saved": True}
+        if method == "get_input_action":
+            return {
+                "action": values["action"],
+                "exists": True,
+                "deadzone": 0.5,
+                "events": [{"type": "key", "key": "Space", "physical": True}],
+            }
+        if method == "set_input_action":
+            return {
+                "action": values["action"],
+                "deadzone": values["deadzone"],
+                "events": len(values["events"]),
+                "saved": True,
+            }
+        if method == "remove_input_action":
+            return {"action": values["action"], "removed": True, "saved": True}
+        if method == "set_autoload":
+            return {
+                "name": values["name"],
+                "path": values["path"],
+                "enabled": values["enabled"],
+                "saved": True,
+            }
+        if method == "remove_autoload":
+            return {"name": values["name"], "removed": True, "saved": True}
+        if method == "list_autoloads":
+            return {"autoloads": [], "count": 0}
         if method == "get_uid":
             return {"path": values["path"], "uid": "uid://contract"}
         return {"method": method}
@@ -339,6 +453,19 @@ async def test_all_tools_contract_through_client_session(
     monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
     monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
 
+    async def fake_bridge_request(
+        self: object,
+        root: Path,
+        method: str,
+        params: JsonObject,
+    ) -> JsonObject:
+        del self, root
+        if method == "input":
+            events = params.get("events")
+            return {"sent": len(events) if isinstance(events, list) else 0}
+        return {"path": params.get("path", ""), "width": 320, "height": 180, "bytes": 123}
+
+    monkeypatch.setattr("gdmcp.runner.ProcessService._bridge_request", fake_bridge_request)
     server = create_server(Settings(project_path=project, kill_grace=0.1), ContractBackend())
     called: set[str] = set()
 
@@ -358,7 +485,23 @@ async def test_all_tools_contract_through_client_session(
         await call("read_file", {"path": "notes.txt"})
         await call("edit_file", {"path": "notes.txt", "old_text": "hello", "new_text": "world"})
         await call("search_project", {"query": "world"})
+        await call("move_file", {"path": "notes.txt", "destination": "moved.txt"})
+        await call("delete_file", {"path": "moved.txt"})
         await call("list_resources")
+        await call("get_project_setting", {"key": "application/config/name"})
+        await call(
+            "set_project_setting",
+            {"key": "application/config/name", "value": "Contract2"},
+        )
+        await call("get_input_action", {"action": "jump"})
+        await call(
+            "set_input_action",
+            {"action": "jump", "events": [{"type": "key", "key": "Space"}]},
+        )
+        await call("remove_input_action", {"action": "jump"})
+        await call("set_autoload", {"name": "Game", "path": "player.gd"})
+        await call("list_autoloads")
+        await call("remove_autoload", {"name": "Game"})
 
         await call("launch_editor")
         await call("run_project", {"headless": True})
@@ -371,6 +514,8 @@ async def test_all_tools_contract_through_client_session(
                 "args": ["foo"],
             },
         )
+        await call("send_input", {"events": [{"type": "action", "action": "jump"}]})
+        await call("take_screenshot", {"path": "screenshots/contract.png"})
         game = manager.processes[f"game:{project}"]
         game.buffer.append(StreamName.STDOUT, "READY\n")
         await call("get_debug_output")
@@ -384,7 +529,10 @@ async def test_all_tools_contract_through_client_session(
         await call("update_project_uids", {"dry_run": False})
 
         await call("create_scene", {"path": "main.tscn"})
-        await call("get_scene_tree")
+        await call(
+            "get_scene_tree",
+            {"node_path": ".", "properties": ["name", "position"]},
+        )
         await call("add_node", {"nodes": [{"name": "Player", "type": "Node"}]})
         await call(
             "set_node_property",
@@ -394,9 +542,40 @@ async def test_all_tools_contract_through_client_session(
                 "value": {"type": "Vector2", "value": [1, 2]},
             },
         )
+        await call(
+            "set_node_properties",
+            {
+                "updates": [
+                    {"node_path": "Player", "name": "position", "value": [3, 4]},
+                ]
+            },
+        )
+        await call("rename_node", {"node_path": "Player", "new_name": "Hero"})
+        await call("duplicate_node", {"node_path": "Hero", "new_name": "Hero2"})
+        await call("reparent_node", {"node_path": "Hero2", "new_parent": "."})
+        await call("add_node_group", {"node_path": "Hero", "group": "players"})
+        await call("remove_node_group", {"node_path": "Hero", "group": "players"})
+        await call(
+            "connect_signal",
+            {
+                "source_path": "Hero",
+                "signal_name": "ready",
+                "target_path": "Hero",
+                "method_name": "_ready",
+            },
+        )
+        await call(
+            "disconnect_signal",
+            {
+                "source_path": "Hero",
+                "signal_name": "ready",
+                "target_path": "Hero",
+                "method_name": "_ready",
+            },
+        )
         await call("remove_node", {"node_path": "Player"})
         await call("attach_script", {"node_path": "Player", "script_path": "player.gd"})
-        await call("save_scene")
+        await call("save_scene", {"overwrite": False})
         await call("save_scene_as", {"path": "other.tscn"})
         await call("open_scene", {"path": "scene.tscn", "discard": True})
         await call("reload_scene", {"discard": True})
@@ -412,6 +591,7 @@ async def test_all_tools_contract_through_client_session(
             "edit_resource",
             {"path": "existing.tres", "properties": {"resource_name": "Edited"}},
         )
+        await call("delete_scene", {"path": "scene.tscn"})
 
     assert called == {tool.name for tool in await server.list_tools()}
 

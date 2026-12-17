@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 0-4 selesai. Perbaikan bug Fase 1 feedback selesai; Fase 2 feedback selesai kecuali kirim input dan screenshot.
+Status: Fase 0-4 selesai. Perbaikan bug Fase 1-3 feedback selesai; sisa Fase 4 feedback (Timer daemon).
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -92,7 +92,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 ### Fase 2: Fungsional inti dari feedback
 
 - [x] Tool `run_scene` dan `run_script` untuk menjalankan scene tertentu dan script/test headless dengan stdout/stderr
-- [~] Loop verifikasi visual: kirim input dan screenshot belum diimplementasikan (screenshot viewport masih di luar scope)
+- [x] Loop verifikasi visual: `send_input` (action/key/mouse) dan `take_screenshot` viewport lewat game bridge di `.godot/gdmcp/game_bridge.gd` (screenshot butuh game non-headless)
 - [x] Argumen `run_project` (`--scene`, `--quit-after`, user args setelah `--`) dan tool `run_script`/`run_scene`
 - [x] Resource: `create_resource`, `edit_resource`, assign Resource lebih luas (`.png`, `.tscn`, `.ogg`, `.ttf`, `.gd`, dll.), dan inline resource (`resource_type` + `properties`)
 - [x] Typed value lengkap: `Rect2`, `Transform2D`, `Transform3D`, `Basis`, `Quaternion`, `Plane`, `AABB`, `Projection`, `Packed*Array`, typed array (`element_type`), dan inline resource
@@ -100,15 +100,16 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ### Fase 3: Operasi file, node, dan guard editor
 
-- [ ] Delete/move/rename file
-- [ ] Rename/duplicate/reparent node
-- [ ] Batch `set_node_property`
-- [ ] Group dan signal
-- [ ] Edit `project.godot`, input map, autoload
-- [ ] Hapus scene
-- [ ] Filter `get_scene_tree` per node/property agar hemat token
-- [ ] Guard sinkronisasi editor: save daemon vs scene editor yang belum disimpan
-- [ ] Invalidasi cache script daemon setelah `write_file`
+- [x] Delete/move/rename file (`delete_file`, `move_file`; rename = move ke nama baru)
+- [x] Rename/duplicate/reparent node (`rename_node`, `duplicate_node`, `reparent_node`)
+- [x] Batch `set_node_property` (`set_node_properties`, atomik dengan rollback)
+- [x] Group dan signal (`add_node_group`, `remove_node_group`, `connect_signal`, `disconnect_signal`; group tampil di tree)
+- [x] Edit `project.godot`, input map, autoload (`get/set_project_setting`, `get/set/remove_input_action`, `set/remove/list_autoloads`)
+- [x] Hapus scene (`delete_scene`; menutup working copy jika scene aktif dan butuh `discard=true` saat dirty)
+- [x] Filter `get_scene_tree` per node/property (`node_path`, `properties`, `include_properties`)
+- [x] Guard sinkronisasi editor: `save_scene` menolak overwrite jika file scene berubah di disk sejak load/save kecuali `overwrite=true` (perubahan editor yang belum disimpan di memori tidak bisa dideteksi dari luar editor)
+- [x] Invalidasi cache script daemon setelah `write_file`/`edit_file`/`move_file`/`delete_file` (`.gd` memanggil `invalidate_script` di daemon yang sedang jalan)
+- [x] Test unit dan integration Fase 3, input, dan screenshot (Godot 4.3 dan 4.8)
 
 ### Fase 4: Perbaikan daemon
 
@@ -117,7 +118,6 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ## Di luar scope
 
-- Screenshot viewport
 - `resave_resources`
 - Fallback one-shot untuk operasi scene
 - C#, GDExtension, C++, Rust

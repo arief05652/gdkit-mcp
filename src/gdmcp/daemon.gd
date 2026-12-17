@@ -31,6 +31,17 @@ const RESOURCE_EXTENSIONS: Array[String] = [
 	"gd",
 ]
 const EDITABLE_RESOURCE_EXTENSIONS: Array[String] = ["tres", "res", "theme", "material"]
+const INPUT_MOUSE_BUTTONS: Dictionary = {
+	"left": MOUSE_BUTTON_LEFT,
+	"right": MOUSE_BUTTON_RIGHT,
+	"middle": MOUSE_BUTTON_MIDDLE,
+	"wheel_up": MOUSE_BUTTON_WHEEL_UP,
+	"wheel_down": MOUSE_BUTTON_WHEEL_DOWN,
+	"wheel_left": MOUSE_BUTTON_WHEEL_LEFT,
+	"wheel_right": MOUSE_BUTTON_WHEEL_RIGHT,
+	"xbutton1": MOUSE_BUTTON_XBUTTON1,
+	"xbutton2": MOUSE_BUTTON_XBUTTON2,
+}
 const TYPED_VALUE_NAMES: Array[String] = [
 	"Vector2",
 	"Vector2i",
@@ -93,6 +104,7 @@ var _token: String = ""
 var _port: int = 0
 var _root: Node = null
 var _scene_path: String = ""
+var _scene_disk_hash: String = ""
 var _dirty: bool = false
 var _started_msec: int = 0
 var _shutdown_requested: bool = false
@@ -270,18 +282,54 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_add_node(params)
 		"set_node_property":
 			return _handle_set_node_property(params)
+		"set_node_properties":
+			return _handle_set_node_properties(params)
 		"remove_node":
 			return _handle_remove_node(params)
+		"rename_node":
+			return _handle_rename_node(params)
+		"duplicate_node":
+			return _handle_duplicate_node(params)
+		"reparent_node":
+			return _handle_reparent_node(params)
+		"add_node_group":
+			return _handle_add_node_group(params)
+		"remove_node_group":
+			return _handle_remove_node_group(params)
+		"connect_signal":
+			return _handle_connect_signal(params)
+		"disconnect_signal":
+			return _handle_disconnect_signal(params)
 		"attach_script":
 			return _handle_attach_script(params)
+		"invalidate_script":
+			return _handle_invalidate_script(params)
 		"save_scene":
-			return _handle_save_scene()
+			return _handle_save_scene(params)
 		"save_scene_as":
 			return _handle_save_scene_as(params)
+		"delete_scene":
+			return _handle_delete_scene(params)
 		"create_resource":
 			return _handle_create_resource(params)
 		"edit_resource":
 			return _handle_edit_resource(params)
+		"get_project_setting":
+			return _handle_get_project_setting(params)
+		"set_project_setting":
+			return _handle_set_project_setting(params)
+		"set_input_action":
+			return _handle_set_input_action(params)
+		"remove_input_action":
+			return _handle_remove_input_action(params)
+		"get_input_action":
+			return _handle_get_input_action(params)
+		"set_autoload":
+			return _handle_set_autoload(params)
+		"remove_autoload":
+			return _handle_remove_autoload(params)
+		"list_autoloads":
+			return _handle_list_autoloads()
 		"shutdown":
 			_shutdown_requested = true
 			return _ok({"shutdown": true})
@@ -457,8 +505,14 @@ func _clear_scene() -> void:
 		_root.free()
 		_root = null
 	_scene_path = ""
+	_scene_disk_hash = ""
 	_dirty = false
 	_clear_recovery()
+
+func _file_hash(path: String) -> String:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return ""
+	return FileAccess.get_sha256(path)
 
 
 func _clear_recovery() -> void:
@@ -526,6 +580,7 @@ func _restore_recovery() -> void:
 		_root.free()
 	_root = instance
 	_scene_path = str(validated.get("result", ""))
+	_scene_disk_hash = _file_hash(_scene_path)
 	_dirty = bool(meta_dict.get("dirty", true))
 	print("gdmcp daemon: restored recovery for ", _scene_path)
 
@@ -544,7 +599,23 @@ func _handle_get_scene_tree(params: Dictionary) -> Dictionary:
 	if not check.get("ok", false):
 		return check
 	var include_properties: bool = bool(params.get("include_properties", true))
-	var tree: Dictionary = _node_tree(_root, ".", include_properties)
+	var start_node: Node = _root
+	var start_path: String = "."
+	var node_path_raw: Variant = params.get("node_path", null)
+	if node_path_raw != null:
+		var lookup: Dictionary = _lookup_node(node_path_raw)
+		if not lookup.get("ok", false):
+			return lookup
+		var info: Dictionary = lookup.get("result", {})
+		start_node = info.get("node", null) as Node
+		start_path = str(info.get("path", "."))
+	var prop_filter: Array[String] = []
+	var props_raw: Variant = params.get("properties", null)
+	if typeof(props_raw) == TYPE_ARRAY:
+		for item in props_raw:
+			if typeof(item) == TYPE_STRING and not str(item).is_empty():
+				prop_filter.append(str(item))
+	var tree: Dictionary = _node_tree(start_node, start_path, include_properties, prop_filter)
 	return _ok({
 		"scene_path": _scene_path,
 		"dirty": _dirty,
@@ -552,21 +623,31 @@ func _handle_get_scene_tree(params: Dictionary) -> Dictionary:
 	})
 
 
-func _node_tree(node: Node, path: String, include_properties: bool) -> Dictionary:
+func _node_groups(node: Node) -> Array:
+	var groups: Array = []
+	for group in node.get_groups():
+		var group_name: String = str(group)
+		if not group_name.begins_with("_"):
+			groups.append(group_name)
+	return groups
+
+
+func _node_tree(node: Node, path: String, include_properties: bool, prop_filter: Array[String] = []) -> Dictionary:
 	var data: Dictionary = {
 		"name": str(node.name),
 		"type": node.get_class(),
 		"path": path,
 		"script": _script_path(node),
+		"groups": _node_groups(node),
 		"children": [],
 	}
 	if include_properties:
-		data["properties"] = _node_properties(node)
+		data["properties"] = _node_properties(node, prop_filter)
 	var children: Array = []
 	for child in node.get_children():
 		var child_node: Node = child
 		var child_path: String = str(child_node.name) if path == "." else path + "/" + str(child_node.name)
-		children.append(_node_tree(child_node, child_path, include_properties))
+		children.append(_node_tree(child_node, child_path, include_properties, prop_filter))
 	data["children"] = children
 	return data
 
@@ -578,15 +659,17 @@ func _script_path(node: Node) -> Variant:
 	return script.resource_path
 
 
-func _node_properties(node: Node) -> Dictionary:
-	return _object_properties(node, 0)
+func _node_properties(node: Node, prop_filter: Array[String] = []) -> Dictionary:
+	return _object_properties(node, 0, prop_filter)
 
 
-func _object_properties(source: Object, depth: int) -> Dictionary:
+func _object_properties(source: Object, depth: int, prop_filter: Array[String] = []) -> Dictionary:
 	var result: Dictionary = {}
 	for prop in source.get_property_list():
 		var prop_name: String = str(prop.get("name", ""))
 		if prop_name.is_empty() or INTERNAL_PROPERTIES.has(prop_name) or prop_name.begins_with("_"):
+			continue
+		if not prop_filter.is_empty() and not prop_filter.has(prop_name):
 			continue
 		var usage: int = int(prop.get("usage", 0))
 		if (usage & PROPERTY_USAGE_CATEGORY) != 0 or (usage & PROPERTY_USAGE_GROUP) != 0 or (usage & PROPERTY_USAGE_SUBGROUP) != 0:
@@ -1216,14 +1299,17 @@ func _handle_create_scene(params: Dictionary) -> Dictionary:
 	root.name = str(name_result.get("result", "Root"))
 	var old_root: Node = _root
 	var old_path: String = _scene_path
+	var old_disk_hash: String = _scene_disk_hash
 	var old_dirty: bool = _dirty
 	_root = root
 	_scene_path = path
+	_scene_disk_hash = ""
 	_dirty = true
-	var saved: Dictionary = _save_current()
+	var saved: Dictionary = _save_current(true)
 	if not saved.get("ok", false):
 		_root = old_root
 		_scene_path = old_path
+		_scene_disk_hash = old_disk_hash
 		_dirty = old_dirty
 		root.free()
 		return saved
@@ -1261,6 +1347,7 @@ func _open_scene_path(path: String) -> Dictionary:
 	_clear_scene()
 	_root = instance
 	_scene_path = path
+	_scene_disk_hash = _file_hash(path)
 	_dirty = false
 	_write_recovery()
 	return _ok({"scene_path": _scene_path, "dirty": _dirty})
@@ -1430,7 +1517,312 @@ func _handle_attach_script(params: Dictionary) -> Dictionary:
 	return _ok({"node_path": node_path, "script_path": script_path, "dirty": _dirty})
 
 
-func _save_current() -> Dictionary:
+func _snapshot_value(value: Variant) -> Variant:
+	if typeof(value) == TYPE_ARRAY:
+		var array_value: Array = value
+		return array_value.duplicate(true)
+	if typeof(value) == TYPE_DICTIONARY:
+		var dict_value: Dictionary = value
+		return dict_value.duplicate(true)
+	return value
+
+
+func _handle_set_node_properties(params: Dictionary) -> Dictionary:
+	var raw_updates: Variant = params.get("updates", null)
+	if typeof(raw_updates) != TYPE_ARRAY:
+		return _fail("invalid_argument", "updates must be a list")
+	var updates: Array = raw_updates
+	if updates.is_empty():
+		return _fail("invalid_argument", "updates must not be empty")
+	var snapshots: Array = []
+	var results: Array = []
+	for item in updates:
+		if typeof(item) != TYPE_DICTIONARY:
+			_restore_snapshots(snapshots)
+			return _fail("invalid_argument", "Each update must be an object")
+		var update: Dictionary = item
+		var lookup: Dictionary = _lookup_node(update.get("node_path", null))
+		if not lookup.get("ok", false):
+			_restore_snapshots(snapshots)
+			return lookup
+		var info: Dictionary = lookup.get("result", {})
+		var node: Node = info.get("node", null) as Node
+		var node_path: String = str(info.get("path", "."))
+		var prop_raw: Variant = update.get("name", null)
+		if typeof(prop_raw) != TYPE_STRING or str(prop_raw).is_empty():
+			_restore_snapshots(snapshots)
+			return _fail("invalid_argument", "Property name must be a non-empty string")
+		var prop_name: String = str(prop_raw)
+		if _find_property(node, prop_name).is_empty():
+			_restore_snapshots(snapshots)
+			return _fail("invalid_argument", "Unknown property: " + prop_name, "Use get_scene_tree to inspect property names.")
+		snapshots.append({"node": node, "name": prop_name, "value": _snapshot_value(node.get(prop_name))})
+		var properties: Dictionary = {}
+		properties[prop_name] = update.get("value", null)
+		var applied: Dictionary = _apply_properties(node, properties, true)
+		if not applied.get("ok", false):
+			_restore_snapshots(snapshots)
+			return applied
+		results.append({
+			"node_path": node_path,
+			"name": prop_name,
+			"value": _serialize_value(node.get(prop_name)),
+		})
+	_dirty = true
+	_write_recovery()
+	return _ok({"updates": results, "dirty": _dirty})
+
+
+func _restore_snapshots(snapshots: Array) -> void:
+	for index in range(snapshots.size() - 1, -1, -1):
+		var snapshot: Dictionary = snapshots[index]
+		var node: Node = snapshot.get("node", null) as Node
+		if node != null and is_instance_valid(node):
+			node.set(str(snapshot.get("name", "")), snapshot.get("value"))
+
+
+func _handle_rename_node(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var old_path: String = str(info.get("path", "."))
+	var name_result: Dictionary = _validate_node_name(params.get("new_name", null))
+	if not name_result.get("ok", false):
+		return name_result
+	var new_name: String = str(name_result.get("result", ""))
+	if str(node.name) == new_name:
+		return _ok({"old_path": old_path, "node_path": old_path, "name": new_name, "dirty": _dirty})
+	var parent: Node = node.get_parent()
+	if parent != null:
+		for existing in parent.get_children():
+			if existing != node and str(existing.name) == new_name:
+				return _fail("invalid_argument", "Node already exists: " + new_name, "Choose a different node name.")
+	node.name = new_name
+	_dirty = true
+	_write_recovery()
+	return _ok({"old_path": old_path, "node_path": _node_path(node), "name": new_name, "dirty": _dirty})
+
+
+func _handle_duplicate_node(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var source_path: String = str(info.get("path", "."))
+	if node == _root:
+		return _fail("invalid_argument", "Cannot duplicate the scene root")
+	var target_parent: Node = node.get_parent()
+	var parent_raw: Variant = params.get("parent", null)
+	if parent_raw != null:
+		var parent_lookup: Dictionary = _lookup_node(parent_raw)
+		if not parent_lookup.get("ok", false):
+			return parent_lookup
+		var parent_info: Dictionary = parent_lookup.get("result", {})
+		target_parent = parent_info.get("node", null) as Node
+	if target_parent == null:
+		return _fail("godot_error", "Node has no parent")
+	var new_name_raw: Variant = params.get("new_name", null)
+	var target_name: String = ""
+	if new_name_raw == null:
+		var base: String = str(node.name)
+		var suffix: int = 2
+		target_name = base + str(suffix)
+		while target_parent.get_node_or_null(NodePath(target_name)) != null:
+			suffix += 1
+			target_name = base + str(suffix)
+	else:
+		var name_result: Dictionary = _validate_node_name(new_name_raw)
+		if not name_result.get("ok", false):
+			return name_result
+		target_name = str(name_result.get("result", ""))
+		if target_parent.get_node_or_null(NodePath(target_name)) != null:
+			return _fail("invalid_argument", "Node already exists: " + target_name, "Choose a different node name.")
+	var copy: Node = node.duplicate() as Node
+	if copy == null:
+		return _fail("godot_error", "Failed to duplicate node: " + source_path)
+	copy.name = target_name
+	target_parent.add_child(copy)
+	copy.owner = _root
+	_ensure_owner_recursive(copy, _root)
+	_dirty = true
+	_write_recovery()
+	return _ok({"source": source_path, "node_path": _node_path(copy), "dirty": _dirty})
+
+
+func _handle_reparent_node(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var old_path: String = str(info.get("path", "."))
+	if node == _root:
+		return _fail("invalid_argument", "Cannot reparent the scene root")
+	var parent_lookup: Dictionary = _lookup_node(params.get("new_parent", null))
+	if not parent_lookup.get("ok", false):
+		return parent_lookup
+	var parent_info: Dictionary = parent_lookup.get("result", {})
+	var new_parent: Node = parent_info.get("node", null) as Node
+	if new_parent == node or node.is_ancestor_of(new_parent):
+		return _fail("invalid_argument", "Cannot reparent a node under itself or its descendants")
+	var keep_global_raw: Variant = params.get("keep_global_transform", true)
+	if typeof(keep_global_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "keep_global_transform must be a boolean")
+	var new_name_raw: Variant = params.get("new_name", null)
+	var target_name: String = str(node.name)
+	if new_name_raw != null:
+		var name_result: Dictionary = _validate_node_name(new_name_raw)
+		if not name_result.get("ok", false):
+			return name_result
+		target_name = str(name_result.get("result", ""))
+	for existing in new_parent.get_children():
+		if existing != node and str(existing.name) == target_name:
+			return _fail("invalid_argument", "Node already exists: " + target_name, "Choose a different node name.")
+	node.reparent(new_parent, bool(keep_global_raw))
+	if str(node.name) != target_name:
+		node.name = target_name
+	_dirty = true
+	_write_recovery()
+	return _ok({"old_path": old_path, "node_path": _node_path(node), "parent": _node_path(new_parent), "dirty": _dirty})
+
+
+func _handle_add_node_group(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var node_path: String = str(info.get("path", "."))
+	var group_raw: Variant = params.get("group", null)
+	if typeof(group_raw) != TYPE_STRING or str(group_raw).is_empty() or str(group_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "group must be a non-empty string")
+	var persistent_raw: Variant = params.get("persistent", true)
+	if typeof(persistent_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "persistent must be a boolean")
+	var group_name: String = str(group_raw)
+	node.add_to_group(StringName(group_name), bool(persistent_raw))
+	_dirty = true
+	_write_recovery()
+	return _ok({"node_path": node_path, "group": group_name, "groups": _node_groups(node), "dirty": _dirty})
+
+
+func _handle_remove_node_group(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var node_path: String = str(info.get("path", "."))
+	var group_raw: Variant = params.get("group", null)
+	if typeof(group_raw) != TYPE_STRING or str(group_raw).is_empty() or str(group_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "group must be a non-empty string")
+	var group_name: String = str(group_raw)
+	var was_member: bool = node.is_in_group(StringName(group_name))
+	if was_member:
+		node.remove_from_group(StringName(group_name))
+		_dirty = true
+		_write_recovery()
+	return _ok({"node_path": node_path, "group": group_name, "groups": _node_groups(node), "removed": was_member, "dirty": _dirty})
+
+
+func _handle_connect_signal(params: Dictionary) -> Dictionary:
+	var source_lookup: Dictionary = _lookup_node(params.get("source_path", null))
+	if not source_lookup.get("ok", false):
+		return source_lookup
+	var source_info: Dictionary = source_lookup.get("result", {})
+	var source: Node = source_info.get("node", null) as Node
+	var source_path: String = str(source_info.get("path", "."))
+	var signal_raw: Variant = params.get("signal_name", null)
+	if typeof(signal_raw) != TYPE_STRING or str(signal_raw).is_empty() or str(signal_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "signal_name must be a non-empty string")
+	var signal_name: String = str(signal_raw)
+	if not source.has_signal(signal_name):
+		return _fail("invalid_argument", "Unknown signal: " + signal_name, "Use a signal defined by the node or its script.")
+	var target_lookup: Dictionary = _lookup_node(params.get("target_path", null))
+	if not target_lookup.get("ok", false):
+		return target_lookup
+	var target_info: Dictionary = target_lookup.get("result", {})
+	var target: Node = target_info.get("node", null) as Node
+	var target_path: String = str(target_info.get("path", "."))
+	var method_raw: Variant = params.get("method_name", null)
+	if typeof(method_raw) != TYPE_STRING or str(method_raw).is_empty() or str(method_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "method_name must be a non-empty string")
+	var method_name: String = str(method_raw)
+	if not target.has_method(method_name):
+		return _fail("invalid_argument", "Unknown method on target: " + method_name)
+	var persistent_raw: Variant = params.get("persistent", true)
+	if typeof(persistent_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "persistent must be a boolean")
+	var deferred_raw: Variant = params.get("deferred", false)
+	if typeof(deferred_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "deferred must be a boolean")
+	var callable: Callable = Callable(target, method_name)
+	var already: bool = source.is_connected(signal_name, callable)
+	if not already:
+		var flags: int = 0
+		if bool(persistent_raw):
+			flags |= CONNECT_PERSIST
+		if bool(deferred_raw):
+			flags |= CONNECT_DEFERRED
+		var err: int = source.connect(signal_name, callable, flags)
+		if err != OK:
+			return _fail("godot_error", "Failed to connect signal: " + error_string(err))
+		_dirty = true
+		_write_recovery()
+	return _ok({"source": source_path, "signal": signal_name, "target": target_path, "method": method_name, "connected": true, "dirty": _dirty})
+
+
+func _handle_disconnect_signal(params: Dictionary) -> Dictionary:
+	var source_lookup: Dictionary = _lookup_node(params.get("source_path", null))
+	if not source_lookup.get("ok", false):
+		return source_lookup
+	var source_info: Dictionary = source_lookup.get("result", {})
+	var source: Node = source_info.get("node", null) as Node
+	var source_path: String = str(source_info.get("path", "."))
+	var signal_raw: Variant = params.get("signal_name", null)
+	if typeof(signal_raw) != TYPE_STRING or str(signal_raw).is_empty() or str(signal_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "signal_name must be a non-empty string")
+	var signal_name: String = str(signal_raw)
+	if not source.has_signal(signal_name):
+		return _fail("invalid_argument", "Unknown signal: " + signal_name)
+	var target_lookup: Dictionary = _lookup_node(params.get("target_path", null))
+	if not target_lookup.get("ok", false):
+		return target_lookup
+	var target_info: Dictionary = target_lookup.get("result", {})
+	var target: Node = target_info.get("node", null) as Node
+	var target_path: String = str(target_info.get("path", "."))
+	var method_raw: Variant = params.get("method_name", null)
+	if typeof(method_raw) != TYPE_STRING or str(method_raw).is_empty():
+		return _fail("invalid_argument", "method_name must be a non-empty string")
+	var method_name: String = str(method_raw)
+	var callable: Callable = Callable(target, method_name)
+	var was_connected: bool = source.is_connected(signal_name, callable)
+	if was_connected:
+		source.disconnect(signal_name, callable)
+		_dirty = true
+		_write_recovery()
+	return _ok({"source": source_path, "signal": signal_name, "target": target_path, "method": method_name, "disconnected": was_connected, "dirty": _dirty})
+
+
+func _handle_invalidate_script(params: Dictionary) -> Dictionary:
+	var script_exts: Array[String] = ["gd"]
+	var validated: Dictionary = _validate_res_path(params.get("path", null), script_exts, "script")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _ok({"path": path, "invalidated": false})
+	var loaded: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE) as Resource
+	if loaded is GDScript:
+		var script: GDScript = loaded
+		return _ok({"path": path, "invalidated": script.can_instantiate()})
+	return _ok({"path": path, "invalidated": loaded != null})
+
+
+func _save_current(overwrite: bool = false) -> Dictionary:
 	if _root == null:
 		return _fail("invalid_argument", "No scene is open", "Call create_scene or open_scene first.")
 	if _scene_path.is_empty():
@@ -1438,6 +1830,10 @@ func _save_current() -> Dictionary:
 	var validated: Dictionary = _validate_res_path(_scene_path, SCENE_EXTENSIONS, "scene")
 	if not validated.get("ok", false):
 		return validated
+	if not overwrite and not _scene_disk_hash.is_empty() and FileAccess.file_exists(_scene_path):
+		var current_hash: String = _file_hash(_scene_path)
+		if current_hash != _scene_disk_hash:
+			return _fail("invalid_argument", "Scene file changed on disk since it was loaded", "Call reload_scene with discard=true or pass overwrite=true to replace external changes.")
 	_ensure_owner_recursive(_root, _root)
 	var packed: PackedScene = PackedScene.new()
 	var pack_error: int = packed.pack(_root)
@@ -1447,13 +1843,17 @@ func _save_current() -> Dictionary:
 	var save_error: int = ResourceSaver.save(packed, _scene_path)
 	if save_error != OK:
 		return _fail("godot_error", "Failed to save scene: " + error_string(save_error))
+	_scene_disk_hash = _file_hash(_scene_path)
 	_dirty = false
 	_write_recovery()
 	return _ok({"scene_path": _scene_path, "saved": true})
 
 
-func _handle_save_scene() -> Dictionary:
-	var result: Dictionary = _save_current()
+func _handle_save_scene(params: Dictionary) -> Dictionary:
+	var overwrite_raw: Variant = params.get("overwrite", false)
+	if typeof(overwrite_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "overwrite must be a boolean")
+	var result: Dictionary = _save_current(bool(overwrite_raw))
 	if not result.get("ok", false):
 		return result
 	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})
@@ -1467,16 +1867,46 @@ func _handle_save_scene_as(params: Dictionary) -> Dictionary:
 	if not validated.get("ok", false):
 		return validated
 	var path: String = str(validated.get("result", ""))
-	var overwrite: bool = bool(params.get("overwrite", false))
+	var overwrite_raw: Variant = params.get("overwrite", false)
+	if typeof(overwrite_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "overwrite must be a boolean")
+	var overwrite: bool = bool(overwrite_raw)
 	if FileAccess.file_exists(path) and not overwrite and path != _scene_path:
 		return _fail("invalid_argument", "Scene already exists: " + path, "Pass overwrite=true to replace it.")
 	var old_path: String = _scene_path
+	var old_disk_hash: String = _scene_disk_hash
+	var same_path: bool = path == old_path
 	_scene_path = path
-	var result: Dictionary = _save_current()
+	if not same_path:
+		_scene_disk_hash = ""
+	var result: Dictionary = _save_current(overwrite if same_path else true)
 	if not result.get("ok", false):
 		_scene_path = old_path
+		_scene_disk_hash = old_disk_hash
 		return result
 	return _ok({"scene_path": _scene_path, "saved": true, "dirty": _dirty})
+
+
+func _handle_delete_scene(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), SCENE_EXTENSIONS, "scene")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Scene not found: " + path, "Check the path and try again.")
+	var is_current: bool = _root != null and _scene_path == path
+	if is_current:
+		var guard: Dictionary = _dirty_guard(params)
+		if not guard.get("ok", false):
+			return guard
+	var remove_error: int = DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if remove_error != OK:
+		return _fail("godot_error", "Failed to delete scene: " + error_string(remove_error))
+	if is_current:
+		_clear_scene()
+	else:
+		_write_recovery()
+	return _ok({"scene_path": path, "deleted": true, "closed": is_current, "dirty": _dirty})
 
 
 func _handle_create_resource(params: Dictionary) -> Dictionary:
@@ -1531,3 +1961,303 @@ func _handle_edit_resource(params: Dictionary) -> Dictionary:
 	if save_error != OK:
 		return _fail("godot_error", "Failed to save resource: " + error_string(save_error))
 	return _ok({"path": path, "resource_type": loaded.get_class(), "saved": true})
+
+
+func _validate_setting_key(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING or str(raw).is_empty() or str(raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "Setting key must be a non-empty string")
+	var key: String = str(raw)
+	if key != key.strip_edges():
+		return _fail("invalid_argument", "Setting key must not have leading or trailing whitespace")
+	return _ok(key)
+
+
+func _save_project_settings() -> Dictionary:
+	var err: int = ProjectSettings.save()
+	if err != OK:
+		return _fail("godot_error", "Failed to save project settings: " + error_string(err))
+	return _ok({})
+
+
+func _handle_get_project_setting(params: Dictionary) -> Dictionary:
+	var key_result: Dictionary = _validate_setting_key(params.get("key", null))
+	if not key_result.get("ok", false):
+		return key_result
+	var key: String = str(key_result.get("result", ""))
+	if not ProjectSettings.has_setting(key):
+		return _ok({"key": key, "exists": false, "value": null})
+	return _ok({"key": key, "exists": true, "value": _serialize_value(ProjectSettings.get_setting(key))})
+
+
+func _handle_set_project_setting(params: Dictionary) -> Dictionary:
+	var key_result: Dictionary = _validate_setting_key(params.get("key", null))
+	if not key_result.get("ok", false):
+		return key_result
+	var key: String = str(key_result.get("result", ""))
+	if key == "config_version":
+		return _fail("invalid_argument", "config_version cannot be changed")
+	var decoded: Dictionary = _decode_value(params.get("value", null))
+	if not decoded.get("ok", false):
+		return decoded
+	ProjectSettings.set_setting(key, decoded.get("result", null))
+	var saved: Dictionary = _save_project_settings()
+	if not saved.get("ok", false):
+		return saved
+	return _ok({"key": key, "value": _serialize_value(ProjectSettings.get_setting(key)), "saved": true})
+
+
+func _validate_input_action_name(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING or str(raw).is_empty() or str(raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "Input action must be a non-empty string")
+	return _ok(str(raw))
+
+
+func _input_mouse_button(raw: Variant) -> Dictionary:
+	if typeof(raw) == TYPE_INT or typeof(raw) == TYPE_FLOAT:
+		var number: int = int(raw)
+		if number <= 0:
+			return _fail("invalid_argument", "Mouse button must be a positive integer or a button name")
+		return _ok(number)
+	if typeof(raw) == TYPE_STRING:
+		var key: String = str(raw).to_lower()
+		if INPUT_MOUSE_BUTTONS.has(key):
+			return _ok(int(INPUT_MOUSE_BUTTONS[key]))
+	return _fail("invalid_argument", "Unknown mouse button", "Use left, right, middle, wheel_up, wheel_down, or a positive integer.")
+
+
+func _bool_option(item: Dictionary, key: String, default_value: bool) -> Dictionary:
+	if not item.has(key):
+		return _ok(default_value)
+	var raw: Variant = item.get(key)
+	if typeof(raw) != TYPE_BOOL:
+		return _fail("invalid_argument", key + " must be a boolean")
+	return _ok(bool(raw))
+
+
+func _build_input_event(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_DICTIONARY:
+		return _fail("invalid_argument", "Each input event must be an object")
+	var item: Dictionary = raw
+	var kind: String = str(item.get("type", ""))
+	if kind == "key":
+		var key_raw: Variant = item.get("key", null)
+		if typeof(key_raw) != TYPE_STRING or str(key_raw).is_empty():
+			return _fail("invalid_argument", "Key event needs a non-empty key name")
+		var key_text: String = str(key_raw)
+		var code: int = OS.find_keycode_from_string(key_text)
+		if code == 0 and key_text.length() == 1:
+			code = key_text.unicode_at(0)
+		if code == 0:
+			return _fail("invalid_argument", "Unknown key name: " + key_text)
+		var physical_result: Dictionary = _bool_option(item, "physical", true)
+		if not physical_result.get("ok", false):
+			return physical_result
+		var key_event: InputEventKey = InputEventKey.new()
+		key_event.device = -1
+		if bool(physical_result.get("result", true)):
+			key_event.physical_keycode = code as Key
+		else:
+			key_event.keycode = code as Key
+		for modifier in ["shift", "ctrl", "alt", "meta"]:
+			var modifier_result: Dictionary = _bool_option(item, modifier, false)
+			if not modifier_result.get("ok", false):
+				return modifier_result
+			var pressed_modifier: bool = bool(modifier_result.get("result", false))
+			if modifier == "shift":
+				key_event.shift_pressed = pressed_modifier
+			elif modifier == "ctrl":
+				key_event.ctrl_pressed = pressed_modifier
+			elif modifier == "alt":
+				key_event.alt_pressed = pressed_modifier
+			else:
+				key_event.meta_pressed = pressed_modifier
+		return _ok(key_event)
+	if kind == "mouse_button":
+		var button_result: Dictionary = _input_mouse_button(item.get("button", "left"))
+		if not button_result.get("ok", false):
+			return button_result
+		var click: InputEventMouseButton = InputEventMouseButton.new()
+		click.device = -1
+		click.button_index = int(button_result.get("result", 1)) as MouseButton
+		return _ok(click)
+	if kind == "joypad_button":
+		var button_raw: Variant = item.get("button", null)
+		if typeof(button_raw) != TYPE_INT and typeof(button_raw) != TYPE_FLOAT:
+			return _fail("invalid_argument", "Joypad button must be an integer")
+		if int(button_raw) < 0:
+			return _fail("invalid_argument", "Joypad button must be non-negative")
+		var joy_button: InputEventJoypadButton = InputEventJoypadButton.new()
+		joy_button.device = -1
+		joy_button.button_index = int(button_raw) as JoyButton
+		return _ok(joy_button)
+	if kind == "joypad_motion":
+		var axis_raw: Variant = item.get("axis", null)
+		if typeof(axis_raw) != TYPE_INT and typeof(axis_raw) != TYPE_FLOAT:
+			return _fail("invalid_argument", "Joypad axis must be an integer")
+		if int(axis_raw) < 0:
+			return _fail("invalid_argument", "Joypad axis must be non-negative")
+		var value_raw: Variant = item.get("value", 1.0)
+		if typeof(value_raw) != TYPE_INT and typeof(value_raw) != TYPE_FLOAT:
+			return _fail("invalid_argument", "Joypad motion value must be a number")
+		var joy_motion: InputEventJoypadMotion = InputEventJoypadMotion.new()
+		joy_motion.device = -1
+		joy_motion.axis = int(axis_raw) as JoyAxis
+		joy_motion.axis_value = clampf(float(value_raw), -1.0, 1.0)
+		return _ok(joy_motion)
+	return _fail("invalid_argument", "Unsupported input binding type: " + kind, "Use key, mouse_button, joypad_button, or joypad_motion.")
+
+
+func _handle_set_input_action(params: Dictionary) -> Dictionary:
+	var action_result: Dictionary = _validate_input_action_name(params.get("action", null))
+	if not action_result.get("ok", false):
+		return action_result
+	var action: String = str(action_result.get("result", ""))
+	var deadzone_raw: Variant = params.get("deadzone", 0.5)
+	if typeof(deadzone_raw) != TYPE_INT and typeof(deadzone_raw) != TYPE_FLOAT:
+		return _fail("invalid_argument", "deadzone must be a number")
+	var deadzone: float = float(deadzone_raw)
+	if is_nan(deadzone) or is_inf(deadzone) or deadzone < 0.0 or deadzone > 1.0:
+		return _fail("invalid_argument", "deadzone must be between 0 and 1")
+	var events_raw: Variant = params.get("events", null)
+	if typeof(events_raw) != TYPE_ARRAY:
+		return _fail("invalid_argument", "events must be a list")
+	var event_list: Array = []
+	for raw_event in events_raw:
+		var built: Dictionary = _build_input_event(raw_event)
+		if not built.get("ok", false):
+			return built
+		event_list.append(built.get("result"))
+	ProjectSettings.set_setting("input/" + action, {"deadzone": deadzone, "events": event_list})
+	var saved: Dictionary = _save_project_settings()
+	if not saved.get("ok", false):
+		return saved
+	return _ok({"action": action, "deadzone": deadzone, "events": event_list.size(), "saved": true})
+
+
+func _handle_remove_input_action(params: Dictionary) -> Dictionary:
+	var action_result: Dictionary = _validate_input_action_name(params.get("action", null))
+	if not action_result.get("ok", false):
+		return action_result
+	var action: String = str(action_result.get("result", ""))
+	var key: String = "input/" + action
+	var existed: bool = ProjectSettings.has_setting(key)
+	if existed:
+		ProjectSettings.clear(key)
+	var saved: Dictionary = _save_project_settings()
+	if not saved.get("ok", false):
+		return saved
+	return _ok({"action": action, "removed": existed, "saved": true})
+
+
+func _serialize_input_event(event: Variant) -> Dictionary:
+	if event is InputEventKey:
+		var key_event: InputEventKey = event
+		var code: int = key_event.physical_keycode
+		var physical: bool = code != 0
+		if not physical:
+			code = key_event.keycode
+		return {"type": "key", "key": OS.get_keycode_string(code as Key), "physical": physical}
+	if event is InputEventMouseButton:
+		var click: InputEventMouseButton = event
+		return {"type": "mouse_button", "button": int(click.button_index)}
+	if event is InputEventJoypadButton:
+		var joy_button: InputEventJoypadButton = event
+		return {"type": "joypad_button", "button": int(joy_button.button_index)}
+	if event is InputEventJoypadMotion:
+		var joy_motion: InputEventJoypadMotion = event
+		return {"type": "joypad_motion", "axis": int(joy_motion.axis), "value": joy_motion.axis_value}
+	return {"type": "unknown"}
+
+
+func _handle_get_input_action(params: Dictionary) -> Dictionary:
+	var action_result: Dictionary = _validate_input_action_name(params.get("action", null))
+	if not action_result.get("ok", false):
+		return action_result
+	var action: String = str(action_result.get("result", ""))
+	var key: String = "input/" + action
+	if not ProjectSettings.has_setting(key):
+		return _ok({"action": action, "exists": false, "deadzone": null, "events": null})
+	var setting: Variant = ProjectSettings.get_setting(key)
+	if typeof(setting) != TYPE_DICTIONARY:
+		return _ok({"action": action, "exists": true, "deadzone": null, "events": []})
+	var setting_dict: Dictionary = setting
+	var serialized: Array = []
+	var raw_events: Variant = setting_dict.get("events", [])
+	if typeof(raw_events) == TYPE_ARRAY:
+		for event in raw_events:
+			serialized.append(_serialize_input_event(event))
+	return _ok({
+		"action": action,
+		"exists": true,
+		"deadzone": float(setting_dict.get("deadzone", 0.5)),
+		"events": serialized,
+	})
+
+
+func _validate_autoload_name(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING or str(raw).is_empty() or str(raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "Autoload name must be a non-empty string")
+	var name: String = str(raw)
+	for index in range(name.length()):
+		var ch: String = name.substr(index, 1)
+		var code: int = ch.unicode_at(0)
+		var is_alpha: bool = (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code == 95
+		var is_digit: bool = code >= 48 and code <= 57
+		if index == 0 and not is_alpha:
+			return _fail("invalid_argument", "Autoload name must start with a letter or underscore")
+		if index > 0 and not is_alpha and not is_digit:
+			return _fail("invalid_argument", "Autoload name must contain only letters, digits, and underscores")
+	return _ok(name)
+
+
+func _handle_set_autoload(params: Dictionary) -> Dictionary:
+	var name_result: Dictionary = _validate_autoload_name(params.get("name", null))
+	if not name_result.get("ok", false):
+		return name_result
+	var name: String = str(name_result.get("result", ""))
+	var path_result: Dictionary = _validate_res_path(params.get("path", null), ["gd"], "autoload script")
+	if not path_result.get("ok", false):
+		return path_result
+	var path: String = str(path_result.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Autoload script not found: " + path)
+	var enabled_result: Dictionary = _bool_option(params, "enabled", true)
+	if not enabled_result.get("ok", false):
+		return enabled_result
+	var enabled: bool = bool(enabled_result.get("result", true))
+	var value: String = ("*" if enabled else "") + path
+	ProjectSettings.set_setting("autoload/" + name, value)
+	var saved: Dictionary = _save_project_settings()
+	if not saved.get("ok", false):
+		return saved
+	return _ok({"name": name, "path": path, "enabled": enabled, "saved": true})
+
+
+func _handle_remove_autoload(params: Dictionary) -> Dictionary:
+	var name_result: Dictionary = _validate_autoload_name(params.get("name", null))
+	if not name_result.get("ok", false):
+		return name_result
+	var name: String = str(name_result.get("result", ""))
+	var key: String = "autoload/" + name
+	var existed: bool = ProjectSettings.has_setting(key)
+	if existed:
+		ProjectSettings.clear(key)
+	var saved: Dictionary = _save_project_settings()
+	if not saved.get("ok", false):
+		return saved
+	return _ok({"name": name, "removed": existed, "saved": true})
+
+
+func _handle_list_autoloads() -> Dictionary:
+	var autoloads: Array = []
+	for prop in ProjectSettings.get_property_list():
+		var prop_name: String = str(prop.get("name", ""))
+		if not prop_name.begins_with("autoload/"):
+			continue
+		var name: String = prop_name.substr(9)
+		var value: String = str(ProjectSettings.get_setting(prop_name))
+		var enabled: bool = value.begins_with("*")
+		var path: String = value.substr(1) if enabled else value
+		autoloads.append({"name": name, "path": path, "enabled": enabled})
+	autoloads.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.get("name", "")) < str(b.get("name", "")))
+	return _ok({"autoloads": autoloads, "count": autoloads.size()})

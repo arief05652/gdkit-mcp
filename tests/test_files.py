@@ -173,6 +173,77 @@ async def test_search_project_literal_regex_glob_and_bounds(
     assert limited["truncated"] is True
 
 
+async def test_delete_and_move_file(project: Path, service: FileService) -> None:
+    await service.write_file("scripts/player.gd", "extends Node\n")
+    moved = await service.move_file("scripts/player.gd", "renamed/hero.gd")
+    assert moved == {
+        "source": "res://scripts/player.gd",
+        "destination": "res://renamed/hero.gd",
+        "moved": True,
+    }
+    assert not (project / "scripts" / "player.gd").exists()
+    assert (project / "renamed" / "hero.gd").read_text() == "extends Node\n"
+
+    (project / "renamed" / "other.gd").write_text("other")
+    with pytest.raises(GdmcpError) as exc:
+        await service.move_file("renamed/hero.gd", "renamed/other.gd")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    replaced = await service.move_file(
+        "renamed/hero.gd",
+        "renamed/other.gd",
+        overwrite=True,
+    )
+    assert replaced["destination"] == "res://renamed/other.gd"
+    assert (project / "renamed" / "other.gd").read_text() == "extends Node\n"
+
+    deleted = await service.delete_file("renamed/other.gd")
+    assert deleted == {"path": "res://renamed/other.gd", "deleted": True}
+    assert not (project / "renamed" / "other.gd").exists()
+    with pytest.raises(GdmcpError) as exc:
+        await service.delete_file("renamed/other.gd")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.move_file("renamed/other.gd", "x.gd")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.move_file("renamed", "x.gd")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    await service.write_file("x.gd", "extends Node\n")
+    (project / "bad.cs").write_text("class X {}")
+    for source, destination in (
+        ("../escape.gd", "x.gd"),
+        (".godot/x.gd", "x.gd"),
+        ("x.gd", "../escape.gd"),
+        ("x.gd", ".godot/x.gd"),
+        ("bad.cs", "x.cs"),
+    ):
+        with pytest.raises(GdmcpError):
+            await service.move_file(source, destination)
+
+
+async def test_script_changed_callback_invalidates_cache(project: Path) -> None:
+    calls: list[tuple[Path, str]] = []
+
+    async def changed(root: Path, res_path: str) -> None:
+        calls.append((root, res_path))
+
+    service = FileService(Settings(project_path=project), on_script_changed=changed)
+    await service.write_file("scripts/player.gd", "extends Node\n")
+    assert calls[-1] == (project, "res://scripts/player.gd")
+    await service.edit_file("scripts/player.gd", "Node", "Node2D")
+    assert calls[-1] == (project, "res://scripts/player.gd")
+    await service.move_file("scripts/player.gd", "scripts/hero.gd")
+    assert calls[-2:] == [
+        (project, "res://scripts/player.gd"),
+        (project, "res://scripts/hero.gd"),
+    ]
+    await service.delete_file("scripts/hero.gd")
+    assert calls[-1] == (project, "res://scripts/hero.gd")
+    count = len(calls)
+    await service.write_file("notes.txt", "hello")
+    assert len(calls) == count
+
+
 async def test_list_resources(project: Path, service: FileService) -> None:
     (project / "main.tscn").write_text("scene")
     (project / "player.gd").write_text("extends Node")

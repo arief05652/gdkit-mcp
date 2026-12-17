@@ -37,6 +37,7 @@ class FakeProcess:
 class FakeManager:
     def __init__(self) -> None:
         self.started: list[tuple[str, list[str], Path | None]] = []
+        self.envs: list[dict[str, str]] = []
         self.processes: dict[str, FakeProcess] = {}
         self.next_pid = 1000
 
@@ -48,10 +49,10 @@ class FakeManager:
         cwd: Path | None = None,
         env: object = None,
     ) -> FakeProcess:
-        del env
         process = FakeProcess(self.next_pid)
         self.next_pid += 1
         self.started.append((name, list(args), cwd))
+        self.envs.append(dict(env) if isinstance(env, dict) else {})
         self.processes[name] = process
         return process
 
@@ -121,7 +122,12 @@ async def test_launch_editor_and_run_project_track_processes(
         "--headless",
         "--path",
         str(project),
+        "--script",
+        "res://.godot/gdmcp/game_bridge.gd",
     ]
+    assert (project / ".godot" / "gdmcp" / "game_bridge.gd").is_file()
+    assert fake_manager.envs[-1]["GDMCP_BRIDGE_PORT"].isdigit()
+    assert fake_manager.envs[-1]["GDMCP_BRIDGE_TOKEN"]
     status = service.process_status()
     processes = status["processes"]
     assert isinstance(processes, dict)
@@ -318,7 +324,8 @@ async def test_run_project_scene_args_and_run_scene(
         str(project),
         "--quit-after",
         "5",
-        "res://level.tscn",
+        "--script",
+        "res://.godot/gdmcp/game_bridge.gd",
         "--",
         "--difficulty",
         "hard",
@@ -329,7 +336,8 @@ async def test_run_project_scene_args_and_run_scene(
         "/fake/godot",
         "--path",
         str(project),
-        "res://level.tscn",
+        "--script",
+        "res://.godot/gdmcp/game_bridge.gd",
     ]
 
     for kwargs in (
@@ -390,3 +398,119 @@ async def test_run_script_headless_args_and_validation(
     with pytest.raises(GdmcpError) as exc:
         await service.run_script("test.gd", timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_send_input_and_screenshot_validation(
+    project: Path, service: ProcessService
+) -> None:
+    for events in (
+        [],
+        "not-a-list",
+        [{"type": "unknown"}],
+        [{"type": "action", "action": ""}],
+        [{"type": "action", "action": "jump", "pressed": "yes"}],
+        [{"type": "action", "action": "jump", "strength": 2}],
+        [{"type": "key", "key": ""}],
+        [{"type": "mouse_motion", "position": [1]}],
+        [{"type": "mouse_button", "position": [1, 2], "button": 0}],
+        [{"type": "mouse_button", "position": [1, 2], "button": "side"}],
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.send_input(events)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    for path in ("shot.jpg", "../escape.png", ".godot/shot.png", ""):
+        with pytest.raises(GdmcpError) as exc:
+            await service.take_screenshot(path=path)
+        assert exc.value.code in (ErrorCode.INVALID_ARGUMENT, ErrorCode.OUTSIDE_PROJECT)
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.send_input([{"type": "action", "action": "jump"}])
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.take_screenshot()
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+
+async def test_bridge_request_input_screenshot_and_error(
+    project: Path,
+    fake_manager: FakeManager,
+    service: ProcessService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[dict[str, object]] = []
+
+    async def handle(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        import json
+
+        raw = await reader.readline()
+        request = json.loads(raw)
+        received.append(request)
+        method = request["method"]
+        if request["token"] != "bridge-token":
+            response: dict[str, object] = {
+                "id": request["id"],
+                "ok": False,
+                "error": {"code": "unauthorized", "message": "Authentication failed"},
+            }
+        elif method == "input":
+            response = {
+                "id": request["id"],
+                "ok": True,
+                "result": {"sent": len(request["params"]["events"])},
+            }
+        elif method == "screenshot":
+            response = {
+                "id": request["id"],
+                "ok": True,
+                "result": {
+                    "path": request["params"]["path"],
+                    "width": 320,
+                    "height": 180,
+                    "bytes": 42,
+                },
+            }
+        else:
+            response = {
+                "id": request["id"],
+                "ok": False,
+                "error": {"code": "invalid_argument", "message": "Unknown method"},
+            }
+        writer.write((json.dumps(response) + "\n").encode())
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr("gdmcp.runner._free_port", lambda: port)
+    monkeypatch.setattr("gdmcp.runner.secrets.token_urlsafe", lambda _n: "bridge-token")
+    try:
+        await service.run_project(headless=True)
+        sent = await service.send_input(
+            [
+                {"type": "action", "action": "jump", "pressed": True},
+                {"type": "mouse_button", "position": [1, 2], "button": "left"},
+            ]
+        )
+        assert sent == {"sent": 2, "process": "game"}
+        assert received[-1]["params"]["events"][0] == {
+            "type": "action",
+            "action": "jump",
+            "pressed": True,
+        }
+        screenshot = await service.take_screenshot(path="screenshots/game.png")
+        assert screenshot == {
+            "path": "res://screenshots/game.png",
+            "absolute_path": str(project / "screenshots" / "game.png"),
+            "width": 320,
+            "height": 180,
+            "bytes": 42,
+        }
+        assert received[-1]["method"] == "screenshot"
+    finally:
+        server.close()
+        await server.wait_closed()

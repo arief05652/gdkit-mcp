@@ -11,6 +11,8 @@ import pytest
 from gdmcp.config import Settings
 from gdmcp.daemon import DaemonManager
 from gdmcp.errors import ErrorCode, GdmcpError
+from gdmcp.files import FileService
+from gdmcp.project_settings import ProjectSettingsService
 from gdmcp.runner import ProcessService
 from gdmcp.scene import SceneService
 from gdmcp.uid import UidService
@@ -623,3 +625,352 @@ async def test_uid_tools_with_godot_44(
     assert isinstance(scene_uid, str)
     assert scene_uid.startswith("uid://")
     assert f'uid="{scene_uid}"' in (project / "scene.tscn").read_text()
+
+
+@requires_godot
+async def test_phase3_node_ops_groups_signals_filters_and_delete(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    (project / "receiver.gd").write_text(
+        "extends Node\n\nfunc on_ready() -> void:\n\tpass\n"
+    )
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn", root_name="Main", root_type="Node2D")
+    await service.add_node(
+        [
+            {
+                "name": "Player",
+                "type": "Node2D",
+                "properties": {"position": {"type": "Vector2", "value": [10, 20]}},
+            },
+            {"parent": "Player", "name": "Child", "type": "Node"},
+            {"name": "Other", "type": "Node"},
+        ]
+    )
+    await service.attach_script("Other", "receiver.gd")
+
+    renamed = await service.rename_node("Player", "Hero")
+    assert renamed == {
+        "old_path": "Player",
+        "node_path": "Hero",
+        "name": "Hero",
+        "dirty": True,
+    }
+    duplicated = await service.duplicate_node("Hero", new_name="HeroCopy")
+    assert duplicated["source"] == "Hero"
+    assert duplicated["node_path"] == "HeroCopy"
+    copy_tree = await service.get_scene_tree(node_path="HeroCopy", include_properties=False)
+    copy_root = copy_tree["root"]
+    assert isinstance(copy_root, dict)
+    copy_children = copy_root["children"]
+    assert isinstance(copy_children, list)
+    assert [child["name"] for child in copy_children if isinstance(child, dict)] == ["Child"]
+
+    reparented = await service.reparent_node("HeroCopy", "Other", new_name="Moved")
+    assert reparented == {
+        "old_path": "HeroCopy",
+        "node_path": "Other/Moved",
+        "parent": "Other",
+        "dirty": True,
+    }
+    with pytest.raises(GdmcpError) as exc:
+        await service.rename_node("Other", "Hero")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.reparent_node("Hero", "Hero/Child")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    batch = await service.set_node_properties(
+        [
+            {
+                "node_path": "Hero",
+                "name": "position",
+                "value": {"type": "Vector2", "value": [1, 2]},
+            },
+            {
+                "node_path": "Other/Moved",
+                "name": "position",
+                "value": {"type": "Vector2", "value": [3, 4]},
+            },
+        ]
+    )
+    updates = batch["updates"]
+    assert isinstance(updates, list)
+    assert [item["value"] for item in updates if isinstance(item, dict)] == [
+        {"type": "Vector2", "value": [1.0, 2.0]},
+        {"type": "Vector2", "value": [3.0, 4.0]},
+    ]
+    with pytest.raises(GdmcpError) as exc:
+        await service.set_node_properties(
+            [
+                {
+                    "node_path": "Hero",
+                    "name": "position",
+                    "value": {"type": "Vector2", "value": [9, 9]},
+                },
+                {"node_path": "Hero", "name": "unknown_property", "value": 1},
+            ]
+        )
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    filtered = await service.get_scene_tree(node_path="Hero", properties=["position"])
+    filtered_root = filtered["root"]
+    assert isinstance(filtered_root, dict)
+    assert filtered_root["path"] == "Hero"
+    assert filtered_root["properties"] == {
+        "position": {"type": "Vector2", "value": [1.0, 2.0]}
+    }
+    no_props = await service.get_scene_tree(include_properties=False)
+    no_props_root = no_props["root"]
+    assert isinstance(no_props_root, dict)
+    assert "properties" not in no_props_root
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree(node_path="Missing")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+    added_group = await service.add_node_group("Hero", "players")
+    assert added_group["groups"] == ["players"]
+    await service.save_scene()
+    await service.reload_scene()
+    reloaded = await service.get_scene_tree(node_path="Hero")
+    reloaded_root = reloaded["root"]
+    assert isinstance(reloaded_root, dict)
+    assert reloaded_root["groups"] == ["players"]
+    removed_group = await service.remove_node_group("Hero", "players")
+    assert removed_group["removed"] is True
+    assert removed_group["groups"] == []
+
+    connected = await service.connect_signal("Hero", "ready", "Other", "on_ready")
+    assert connected["connected"] is True
+    with pytest.raises(GdmcpError) as exc:
+        await service.connect_signal("Hero", "missing_signal", "Other", "on_ready")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    await service.save_scene()
+    assert "method=\"on_ready\"" in (project / "main.tscn").read_text()
+    await service.reload_scene()
+    disconnected = await service.disconnect_signal("Hero", "ready", "Other", "on_ready")
+    assert disconnected["disconnected"] is True
+    await service.save_scene()
+
+    created = await service.create_scene("temp.tscn")
+    assert created["scene_path"] == "res://temp.tscn"
+    deleted_current = await service.delete_scene("temp.tscn")
+    assert deleted_current == {
+        "scene_path": "res://temp.tscn",
+        "deleted": True,
+        "closed": True,
+        "dirty": False,
+    }
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_scene_tree()
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    (project / "extra.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Extra" type="Node"]\n'
+    )
+    await service.open_scene("main.tscn")
+    deleted_other = await service.delete_scene("extra.tscn")
+    assert deleted_other["closed"] is False
+    assert deleted_other["deleted"] is True
+    assert not (project / "extra.tscn").exists()
+
+
+@requires_godot
+async def test_phase3_save_guard_script_cache_and_project_settings(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    (project / "cached.gd").write_text(
+        "extends Node\n\n@export var value: int = 1\n"
+    )
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    await service.add_node([{"name": "Scripted", "type": "Node"}])
+    await service.attach_script("Scripted", "cached.gd")
+    await service.set_node_property("Scripted", "value", 2)
+    await service.save_scene()
+
+    scene_file = project / "main.tscn"
+    scene_file.write_text(scene_file.read_text() + "\n; external change\n")
+    await service.set_node_property("Scripted", "value", 3)
+    with pytest.raises(GdmcpError) as exc:
+        await service.save_scene()
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert "changed on disk" in exc.value.message
+    overwritten = await service.save_scene(overwrite=True)
+    assert overwritten["saved"] is True
+    assert "external change" not in scene_file.read_text()
+
+    invalidated = await manager.request(
+        project,
+        "invalidate_script",
+        {"path": "res://cached.gd"},
+    )
+    assert invalidated["invalidated"] is True
+    files = FileService(settings, on_script_changed=manager.invalidate_script)
+    await files.write_file("cached.gd", "extends Node\n\n@export var value: int = 5\n")
+    await files.write_file("broken.gd", "extends Node\nfunc broken(:\n")
+    broken = await manager.request(
+        project,
+        "invalidate_script",
+        {"path": "res://broken.gd"},
+    )
+    assert broken["invalidated"] is False
+
+    settings_service = ProjectSettingsService(settings, manager)
+    initial = await settings_service.get_project_setting("application/config/name")
+    assert initial["exists"] is True
+    assert initial["value"] == "GdmcpTest"
+    updated = await settings_service.set_project_setting(
+        "application/config/name",
+        "RenamedProject",
+    )
+    assert updated == {"key": "application/config/name", "value": "RenamedProject", "saved": True}
+    assert 'config/name="RenamedProject"' in (project / "project.godot").read_text()
+
+    action = await settings_service.set_input_action(
+        "jump",
+        [
+            {"type": "key", "key": "Space"},
+            {"type": "mouse_button", "button": "left"},
+            {"type": "joypad_button", "button": 0},
+            {"type": "joypad_motion", "axis": 1, "value": 1},
+        ],
+        deadzone=0.25,
+    )
+    assert action == {"action": "jump", "deadzone": 0.25, "events": 4, "saved": True}
+    fetched_action = await settings_service.get_input_action("jump")
+    assert fetched_action["exists"] is True
+    assert fetched_action["deadzone"] == 0.25
+    fetched_events = fetched_action["events"]
+    assert isinstance(fetched_events, list)
+    assert fetched_events[0] == {"type": "key", "key": "Space", "physical": True}
+    removed_action = await settings_service.remove_input_action("jump")
+    assert removed_action["removed"] is True
+    assert (await settings_service.get_input_action("jump"))["exists"] is False
+
+    autoload = await settings_service.set_autoload("Game", "cached.gd")
+    assert autoload["enabled"] is True
+    assert autoload["path"] == "res://cached.gd"
+    assert 'Game="*res://cached.gd"' in (project / "project.godot").read_text()
+    listed = await settings_service.list_autoloads()
+    assert listed["count"] == 1
+    autoloads = listed["autoloads"]
+    assert isinstance(autoloads, list)
+    assert autoloads[0] == {
+        "name": "Game",
+        "path": "res://cached.gd",
+        "enabled": True,
+    }
+    disabled = await settings_service.set_autoload("Game", "cached.gd", enabled=False)
+    assert disabled["enabled"] is False
+    listed_disabled = await settings_service.list_autoloads()
+    autoloads_disabled = listed_disabled["autoloads"]
+    assert isinstance(autoloads_disabled, list)
+    assert autoloads_disabled[0]["enabled"] is False
+    removed = await settings_service.remove_autoload("Game")
+    assert removed["removed"] is True
+    assert (await settings_service.list_autoloads())["count"] == 0
+
+
+@requires_godot
+async def test_game_bridge_input_and_screenshot(
+    project: Path, settings: Settings
+) -> None:
+    (project / "project.godot").write_text(
+        'config_version=5\n\n'
+        '[application]\n'
+        'config/name="BridgeTest"\n'
+        'run/main_scene="res://main.tscn"\n\n'
+        '[display]\n'
+        'window/size/viewport_width=320\n'
+        'window/size/viewport_height=180\n\n'
+        '[input]\n'
+        'jump={\n'
+        '"deadzone": 0.5,\n'
+        '"events": [Object(InputEventKey,"resource_local_to_scene":false,'
+        '"resource_name":"","device":-1,"window_id":0,"alt_pressed":false,'
+        '"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,'
+        '"pressed":false,"keycode":0,"physical_keycode":32,"key_label":0,'
+        '"unicode":32,"location":0,"echo":false,"script":null)\n'
+        ']\n'
+        '}\n'
+    )
+    (project / "main.gd").write_text(
+        "extends Control\n\n"
+        "func _ready() -> void:\n"
+        '\tprint("READY_MARKER")\n\n'
+        "func _input(event: InputEvent) -> void:\n"
+        '\tif event.is_action_pressed("jump"):\n'
+        '\t\tprint("JUMP_ACTION")\n'
+        "\tif event is InputEventKey and event.pressed and event.keycode == KEY_SPACE:\n"
+        '\t\tprint("SPACE_KEY")\n'
+        "\tif event is InputEventMouseButton and event.pressed:\n"
+        '\t\tprint("MOUSE_BUTTON")\n'
+    )
+    (project / "main.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n'
+        '[ext_resource type="Script" path="res://main.gd" id="1"]\n'
+        '[node name="Main" type="Control"]\n'
+        "layout_mode = 3\n"
+        "anchors_preset = 15\n"
+        "anchor_right = 1.0\n"
+        "anchor_bottom = 1.0\n"
+        'script = ExtResource("1")\n'
+        '[node name="Color" type="ColorRect" parent="."]\n'
+        "layout_mode = 1\n"
+        "anchors_preset = 15\n"
+        "anchor_right = 1.0\n"
+        "anchor_bottom = 1.0\n"
+        "color = Color(0.2, 0.4, 0.8, 1)\n"
+    )
+    processes = ProcessService(settings)
+    try:
+        await processes.run_project(headless=True)
+        waited = await processes.wait_for_output(pattern="READY_MARKER", timeout=20.0)
+        assert waited["matched"] is True
+        sent = await processes.send_input(
+            [
+                {"type": "action", "action": "jump", "pressed": True},
+                {"type": "key", "key": "Space", "pressed": True},
+                {"type": "mouse_button", "position": [10, 10], "button": "left"},
+            ]
+        )
+        assert sent == {"sent": 3, "process": "game"}
+        matched = await processes.wait_for_output(pattern="MOUSE_BUTTON", timeout=20.0)
+        assert matched["matched"] is True
+        output = await processes.get_debug_output(cursor=0)
+        entries = output["entries"]
+        assert isinstance(entries, list)
+        texts = [entry["text"] for entry in entries if isinstance(entry, dict)]
+        assert any("JUMP_ACTION" in text for text in texts)
+        assert any("SPACE_KEY" in text for text in texts)
+        assert any("MOUSE_BUTTON" in text for text in texts)
+        with pytest.raises(GdmcpError) as exc:
+            await processes.take_screenshot()
+        assert exc.value.code is ErrorCode.GODOT_ERROR
+        await processes.stop_project()
+
+        if os.environ.get("CI"):
+            pytest.skip("windowed screenshot test skipped on CI without a display")
+        if os.name == "posix" and not (
+            os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        ):
+            pytest.skip("no display available for windowed screenshot test")
+        await processes.run_project()
+        windowed = await processes.wait_for_output(pattern="READY_MARKER", timeout=20.0)
+        assert windowed["matched"] is True
+        shot = await processes.take_screenshot(path="screenshots/game.png")
+        assert shot["path"] == "res://screenshots/game.png"
+        assert shot["width"] == 320
+        assert shot["height"] == 180
+        assert shot["bytes"] > 0
+        shot_path = Path(shot["absolute_path"])
+        assert shot_path.is_file()
+        data = shot_path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        assert int.from_bytes(data[16:20], "big") == 320
+        assert int.from_bytes(data[20:24], "big") == 180
+        default_shot = await processes.take_screenshot()
+        assert default_shot["path"].startswith("res://.godot/gdmcp/screenshots/")
+        assert Path(default_shot["absolute_path"]).is_file()
+        await processes.stop_project()
+    finally:
+        await processes.close()

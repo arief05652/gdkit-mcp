@@ -1,8 +1,10 @@
 import fnmatch
+import logging
 import os
 import re
 import secrets
 import stat
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from .config import Settings
@@ -37,6 +39,8 @@ _RESOURCE_KINDS: dict[str, str] = {
     ".otf": "font",
 }
 _RESOURCE_EXTENSIONS = frozenset(_RESOURCE_KINDS)
+ScriptInvalidator = Callable[[Path, str], Awaitable[None]]
+logger = logging.getLogger(__name__)
 
 
 def _invalid(message: str, hint: str | None = None) -> GdmcpError:
@@ -116,8 +120,23 @@ def atomic_write_text(resolved: Path, content: str) -> int:
 
 
 class FileService:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        on_script_changed: ScriptInvalidator | None = None,
+    ) -> None:
         self._settings = settings
+        self._on_script_changed = on_script_changed
+
+    async def _notify_script_changed(self, root: Path, res_path: str) -> None:
+        callback = self._on_script_changed
+        if callback is None or not res_path.lower().endswith(".gd"):
+            return
+        try:
+            await callback(root, res_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("script cache invalidation failed for %s: %s", res_path, exc)
 
     def _root(self, project_path: str | None) -> Path:
         return resolve_root(self._settings, project_path)
@@ -244,8 +263,10 @@ class FileService:
                 hint="Pass overwrite=true to replace it.",
             )
         written = atomic_write_text(resolved, content)
+        res_path = to_res_path(root, resolved)
+        await self._notify_script_changed(root, res_path)
         return {
-            "path": to_res_path(root, resolved),
+            "path": res_path,
             "bytes_written": written,
             "created": not existed,
         }
@@ -300,10 +321,75 @@ class FileService:
             else text.replace(old_text, new_text, 1)
         )
         written = atomic_write_text(resolved, updated)
+        res_path = to_res_path(root, resolved)
+        await self._notify_script_changed(root, res_path)
         return {
-            "path": to_res_path(root, resolved),
+            "path": res_path,
             "replacements": replacements,
             "bytes_written": written,
+        }
+
+    async def delete_file(
+        self,
+        path: str,
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        resolved = self._resolve_file(root, path, must_exist=True)
+        res_path = to_res_path(root, resolved)
+        try:
+            resolved.unlink()
+        except OSError as exc:
+            raise GdmcpError(
+                ErrorCode.GODOT_ERROR,
+                f"Cannot delete file {path}: {exc}",
+                hint="Check file permissions and try again.",
+            ) from exc
+        await self._notify_script_changed(root, res_path)
+        return {"path": res_path, "deleted": True}
+
+    async def move_file(
+        self,
+        path: str,
+        destination: str,
+        project_path: str | None = None,
+        *,
+        overwrite: bool = False,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(destination, str) or not destination:
+            raise _invalid("Destination path must be a non-empty string")
+        if not isinstance(overwrite, bool):
+            raise _invalid("overwrite must be a boolean")
+        source = self._resolve_file(root, path, must_exist=True)
+        target = self._resolve_file(root, destination, must_exist=False)
+        if source == target:
+            raise _invalid(
+                "Source and destination are the same file",
+                hint="Pass a new file name or directory.",
+            )
+        if target.exists() and not overwrite:
+            raise _invalid(
+                f"Destination already exists: {destination}",
+                hint="Pass overwrite=true to replace it.",
+            )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+        except OSError as exc:
+            raise GdmcpError(
+                ErrorCode.GODOT_ERROR,
+                f"Cannot move file {path} to {destination}: {exc}",
+                hint="Check file permissions and destination path.",
+            ) from exc
+        source_res = to_res_path(root, source)
+        destination_res = to_res_path(root, target)
+        await self._notify_script_changed(root, source_res)
+        await self._notify_script_changed(root, destination_res)
+        return {
+            "source": source_res,
+            "destination": destination_res,
+            "moved": True,
         }
 
     async def search_project(
