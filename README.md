@@ -60,42 +60,50 @@ uv run --locked --directory /path/to/gd-mcp gdmcp
 
 ## How it works
 
-```text
-MCP client (Claude Desktop, Cursor, etc.)
-        |
-        | MCP over stdio (JSON-RPC)
-        v
-gdmcp server (Python, FastMCP)
-        |
-        +-- scene / resource / project settings tools
-        |       |
-        |       v
-        |   persistent headless Godot daemon per project
-        |       +-- authenticated localhost TCP (JSON-lines)
-        |       +-- in-memory working copy
-        |       +-- .godot/gdmcp.lock (one daemon per project)
-        |       +-- .godot/gdmcp/recovery.scn + recovery.json
-        |       +-- save_scene / save_scene_as -> project files
-        |
-        +-- file / search / input-map / autoload tools
-        |       |
-        |       v
-        |   project files (path guards, atomic writes)
-        |       +-- .gd changes invalidate daemon script cache
-        |
-        +-- run_project / run_scene / launch_editor / stop_project
-        |       |
-        |       v
-        |   tracked Godot game or editor process
-        |       +-- run_project / run_scene use game_bridge.gd
-        |       +-- authenticated localhost TCP to the bridge
-        |       +-- send_input -> Input.parse_input_event
-        |       +-- take_screenshot -> viewport PNG
-        |
-        +-- run_script / run_headless_check / update_project_uids
-                |
-                v
-            one-shot headless Godot processes
+```mermaid
+flowchart TD
+    Client["MCP client<br/>(Claude Desktop, Cursor, etc.)"]
+    Server["gdmcp server<br/>(Python, FastMCP)"]
+
+    Client -->|"MCP over stdio (JSON-RPC)"| Server
+    Server -->|"results / progress"| Client
+
+    SceneTools["Scene / resource / project settings tools"]
+    FileTools["File / search / input-map / autoload tools"]
+    ProcessTools["run_project / run_scene<br/>launch_editor / stop_project"]
+    HeadlessTools["run_script / run_headless_check<br/>update_project_uids"]
+
+    Server --> SceneTools
+    Server --> FileTools
+    Server --> ProcessTools
+    Server --> HeadlessTools
+
+    Daemon["Persistent headless Godot daemon<br/>per project"]
+    WorkingCopy["In-memory working copy<br/>authenticated localhost TCP (JSON-lines)"]
+    Lock[".godot/gdmcp.lock<br/>one daemon per project"]
+    Recovery[".godot/gdmcp/recovery.scn<br/>+ recovery.json"]
+    ProjectFiles[("Project files")]
+
+    SceneTools -->|"scene edits and queries"| Daemon
+    Daemon --> WorkingCopy
+    Daemon --> Lock
+    Daemon --> Recovery
+    Daemon -->|"save_scene / save_scene_as"| ProjectFiles
+
+    FileTools -->|"path guards, atomic writes"| ProjectFiles
+    FileTools -.->|"invalidate .gd script cache"| Daemon
+
+    GameProc["Tracked Godot game or editor process"]
+    Bridge["game_bridge.gd<br/>run_project / run_scene"]
+
+    ProcessTools --> GameProc
+    GameProc --> Bridge
+    Server -->|"send_input / take_screenshot"| Bridge
+    Bridge -->|"input injection / viewport PNG"| Server
+    ProcessTools -->|"bounded output buffers"| Output["get_debug_output<br/>wait_for_output"]
+
+    HeadlessTools --> Headless["One-shot headless Godot processes"]
+    Headless --> ProjectFiles
 ```
 
 The MCP server speaks stdio to the client and keeps Godot state in a persistent headless daemon per project. Scene edits happen in the daemon working copy and reach disk only through `save_scene` or `save_scene_as`; `create_scene` writes the initial file immediately. Recovery files let a crashed daemon restore unsaved edits on restart.
