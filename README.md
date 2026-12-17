@@ -34,3 +34,7 @@ uv run pytest
 ```
 
 Godot is not a Python dependency. Put the editor binary on `PATH` or set `GODOT_BIN`.
+
+## CI
+
+GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. See `.github/workflows/ci.yml`.

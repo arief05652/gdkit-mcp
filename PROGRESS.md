@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 1 selesai, lanjut Fase 2 (daemon dan tool scene).
+Status: Fase 1 selesai, CI matrix ditambahkan, lanjut Fase 2 (daemon dan tool scene).
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -61,7 +61,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [ ] Tool annotations, `outputSchema`, `structuredContent`
 - [ ] Progress notification untuk operasi panjang
 - [ ] Cleanup SIGINT, SIGTERM, SIGHUP
-- [ ] CI: ruff, mypy, pytest di Python 3.12-3.15
+- [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows (workflow siap, menunggu run GitHub pertama)
 - [ ] Dokumentasi penggunaan dan konfigurasi MCP client
 
 ## Di luar scope
