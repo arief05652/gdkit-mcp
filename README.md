@@ -74,4 +74,4 @@ Godot is not a Python dependency. Put the editor binary on `PATH` or set `GODOT_
 
 ## CI
 
-GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. A separate integration job installs Godot 4.3 on Linux, macOS, and Windows (plus Godot 4.8 on Linux) and runs the daemon integration tests. See `.github/workflows/ci.yml`.
+GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. A separate integration job installs Godot 4.3 and 4.8 on Linux, macOS, and Windows and runs the daemon, process, headless-check, and UID integration tests. See `.github/workflows/ci.yml`.

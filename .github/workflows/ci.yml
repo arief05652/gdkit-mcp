@@ -69,6 +69,10 @@ jobs:
             godot: "4.3"
           - os: ubuntu-latest
             godot: "4.8"
+          - os: macos-latest
+            godot: "4.8"
+          - os: windows-latest
+            godot: "4.8"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -101,7 +105,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          asset="Godot_v${{ matrix.godot }}-stable_macos.universal.zip"
+          godot="${{ matrix.godot }}"
+          if [ "$godot" = "4.3" ]; then
+            asset="Godot_v${godot}-stable_macos.universal.zip"
+          elif [ "$(uname -m)" = "arm64" ]; then
+            asset="Godot_v${godot}-stable_macos.arm64.zip"
+          else
+            asset="Godot_v${godot}-stable_macos.x86_64.zip"
+          fi
           mkdir -p "$RUNNER_TEMP/godot"
           curl -fsSL -o "$RUNNER_TEMP/godot.zip" \
             "https://github.com/godotengine/godot/releases/download/${{ matrix.godot }}-stable/$asset"

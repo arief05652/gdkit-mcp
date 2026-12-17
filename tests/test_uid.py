@@ -129,11 +129,16 @@ async def test_update_project_uids_dry_run_and_apply(
     async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
         del kwargs
         calls.append(list(args))
+        if "--script" in args:
+            return CommandResult(0, 'Godot\nGDMCP_UIDS:["uid://scene789"]\n', "")
         (project / "a.gd.uid").write_text("uid://new123\n")
         return CommandResult(0, "imported", "")
 
     monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
     applied = await service.update_project_uids(dry_run=False)
+    assert calls[0][-4] == "--script"
+    assert calls[0][-3].endswith("uid_gen.gd")
+    assert calls[0][-2:] == ["--", "1"]
     assert calls[-1] == [
         "/fake/godot",
         "--headless",
@@ -143,9 +148,11 @@ async def test_update_project_uids_dry_run_and_apply(
     ]
     assert applied["ok"] is True
     assert applied["dry_run"] is False
-    assert applied["updated"] == ["res://a.gd"]
-    assert applied["missing_uids_after"] == ["res://scene.tscn"]
-    assert applied["updated_count"] == 1
+    assert applied["updated"] == ["res://a.gd", "res://scene.tscn"]
+    assert applied["missing_uids_after"] == []
+    assert applied["updated_count"] == 2
+    scene_text = (project / "scene.tscn").read_text()
+    assert '[gd_scene format=3 uid="uid://scene789"]' in scene_text
 
     with pytest.raises(GdmcpError) as exc:
         await service.update_project_uids(dry_run="yes")  # type: ignore[arg-type]
@@ -153,3 +160,14 @@ async def test_update_project_uids_dry_run_and_apply(
     with pytest.raises(GdmcpError) as exc:
         await service.update_project_uids(timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    (project / "broken_scene.tscn").write_text("[gd_scene format=3]\n")
+
+    async def bad_helper(args: list[str], **kwargs: object) -> CommandResult:
+        del args, kwargs
+        return CommandResult(1, "", "helper failed")
+
+    monkeypatch.setattr("gdmcp.uid.run_command", bad_helper)
+    with pytest.raises(GdmcpError) as exc:
+        await service.update_project_uids(dry_run=False)
+    assert exc.value.code is ErrorCode.GODOT_ERROR

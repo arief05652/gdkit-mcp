@@ -258,7 +258,7 @@ class ProcessService:
                 str(root),
                 "--check-only",
                 "--script",
-                str(script),
+                to_res_path(root, script),
             ],
             timeout=timeout,
             cwd=root,

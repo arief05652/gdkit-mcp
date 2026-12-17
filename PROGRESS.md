@@ -21,7 +21,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - `get_project_info` memakai cache TTL 5 detik dan bisa dipaksa refresh.
 - `read_file`/`write_file`/`edit_file` hanya di dalam project, menolak `.godot` dan `.cs`, menulis atomik, dan mempertahankan line ending.
 - `run_headless_check` menjalankan `godot --headless --check-only --script` per file GDScript dan memakai exit code.
-- Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run dan eksekusi memakai `--import`.
+- Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run. Eksekusi membuat sidecar `.uid` lewat `--import` dan menyisipkan `uid=` ke header `.tscn`/`.tres` yang belum punya UID, lalu `--import` memperbarui cache.
 
 ## Fase 0: Setup
 
@@ -69,7 +69,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [ ] Tool annotations, `outputSchema`, `structuredContent`
 - [ ] Progress notification untuk operasi panjang
 - [ ] Cleanup SIGINT, SIGTERM, SIGHUP
-- [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows, plus integration test Godot 4.3 di semua OS dan Godot 4.8 di Linux (workflow siap, menunggu run GitHub pertama)
+- [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows, plus integration test Godot 4.3 dan 4.8 di semua OS (workflow siap, menunggu run GitHub pertama)
 - [ ] Dokumentasi penggunaan dan konfigurasi MCP client
 
 ## Di luar scope

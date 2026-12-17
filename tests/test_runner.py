@@ -220,7 +220,7 @@ async def test_run_headless_check_script_and_project(
     async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
         del kwargs
         calls.append(list(args))
-        script = args[-1]
+        script = args[-1].removeprefix("res://")
         return CommandResult(returncodes.get(script, 0), "out", "err")
 
     monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
@@ -229,9 +229,9 @@ async def test_run_headless_check_script_and_project(
     assert good["ok"] is True
     assert good["scripts_checked"] == 1
     assert "--headless" in calls[-1]
-    assert calls[-1][-3:] == ["--check-only", "--script", str(project / "good.gd")]
+    assert calls[-1][-3:] == ["--check-only", "--script", "res://good.gd"]
 
-    returncodes[str(project / "bad.gd")] = 1
+    returncodes["bad.gd"] = 1
     bad = await service.run_headless_check(script_path="bad.gd")
     assert bad["ok"] is False
     assert bad["returncode"] == 1

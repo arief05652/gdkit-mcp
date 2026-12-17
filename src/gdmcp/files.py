@@ -47,6 +47,41 @@ def _reject_csharp(path: Path, original: str) -> None:
         )
 
 
+def atomic_write_text(resolved: Path, content: str) -> int:
+    try:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise GdmcpError(
+            ErrorCode.GODOT_ERROR,
+            f"Cannot create directory for {resolved}: {exc}",
+            hint="Check project directory permissions.",
+        ) from exc
+    tmp_path: str | None = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=f".{resolved.name}.",
+            suffix=".tmp",
+            dir=str(resolved.parent),
+        )
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        os.replace(tmp_path, resolved)
+        tmp_path = None
+    except OSError as exc:
+        raise GdmcpError(
+            ErrorCode.GODOT_ERROR,
+            f"Failed to write file {resolved}: {exc}",
+            hint="Check file permissions and try again.",
+        ) from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return len(content.encode("utf-8"))
+
+
 class FileService:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -72,41 +107,6 @@ class FileService:
         )
         _reject_csharp(resolved, path)
         return resolved
-
-    @staticmethod
-    def _atomic_write(resolved: Path, content: str) -> int:
-        try:
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise GdmcpError(
-                ErrorCode.GODOT_ERROR,
-                f"Cannot create directory for {resolved}: {exc}",
-                hint="Check project directory permissions.",
-            ) from exc
-        tmp_path: str | None = None
-        try:
-            fd, tmp_path = tempfile.mkstemp(
-                prefix=f".{resolved.name}.",
-                suffix=".tmp",
-                dir=str(resolved.parent),
-            )
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                handle.write(content)
-            os.replace(tmp_path, resolved)
-            tmp_path = None
-        except OSError as exc:
-            raise GdmcpError(
-                ErrorCode.GODOT_ERROR,
-                f"Failed to write file {resolved}: {exc}",
-                hint="Check file permissions and try again.",
-            ) from exc
-        finally:
-            if tmp_path is not None:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-        return len(content.encode("utf-8"))
 
     async def read_file(
         self,
@@ -210,7 +210,7 @@ class FileService:
                 f"File already exists: {path}",
                 hint="Pass overwrite=true to replace it.",
             )
-        written = self._atomic_write(resolved, content)
+        written = atomic_write_text(resolved, content)
         return {
             "path": to_res_path(root, resolved),
             "bytes_written": written,
@@ -264,7 +264,7 @@ class FileService:
             if replace_all
             else text.replace(old_text, new_text, 1)
         )
-        written = self._atomic_write(resolved, updated)
+        written = atomic_write_text(resolved, updated)
         return {
             "path": to_res_path(root, resolved),
             "replacements": replacements,

@@ -1,10 +1,13 @@
+import json
 import math
 import re
 from pathlib import Path
+from typing import cast
 
 from .config import Settings
 from .daemon import DaemonBackend
 from .errors import ErrorCode, GdmcpError
+from .files import atomic_write_text
 from .godot import GodotVersion, detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject, JsonValue
 from .paths import resolve_project_path, to_res_path
@@ -15,6 +18,8 @@ _UID_HEADER_RE = re.compile(r'\buid="(uid://[^"]+)"')
 _UID_SIDECAR_EXTENSIONS = frozenset({".gd", ".gdshader", ".shader", ".gdshaderinc"})
 _UID_EMBEDDED_EXTENSIONS = frozenset({".tscn", ".tres"})
 _UID_SCAN_EXTENSIONS = _UID_SIDECAR_EXTENSIONS | _UID_EMBEDDED_EXTENSIONS
+_UID_GEN_SCRIPT = Path(__file__).resolve().parent / "uid_gen.gd"
+_UID_MARKER = "GDMCP_UIDS:"
 
 
 def _invalid(message: str, hint: str | None = None) -> GdmcpError:
@@ -61,6 +66,28 @@ def _file_uid(path: Path) -> str | None:
     if suffix in _UID_EMBEDDED_EXTENSIONS:
         return _embedded_uid(path)
     return _embedded_uid(path) or _sidecar_uid(path)
+
+
+def _insert_uid_header(path: Path, uid: str) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return False
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        stripped = line.lstrip("\ufeff")
+        if not stripped.startswith(("[gd_scene", "[gd_resource")):
+            continue
+        body = line.rstrip("\r\n")
+        ending = line[len(body) :]
+        closing = body.rfind("]")
+        if closing == -1:
+            return False
+        lines[index] = body[:closing] + f' uid="{uid}"' + body[closing:] + ending
+        atomic_write_text(path, "".join(lines))
+        return True
+    return False
 
 
 class UidService:
@@ -116,7 +143,9 @@ class UidService:
             "godot_version": version.display,
         }
 
-    def _missing_uid_files(self, root: Path) -> tuple[list[str], bool]:
+    def _missing_uid_files(
+        self, root: Path
+    ) -> tuple[list[str], list[tuple[Path, str]], bool]:
         walk = walk_project_files(
             root,
             max_depth=10,
@@ -124,10 +153,78 @@ class UidService:
             extensions=_UID_SCAN_EXTENSIONS,
         )
         missing: list[str] = []
+        embedded: list[tuple[Path, str]] = []
         for path in walk.files:
-            if _file_uid(path) is None:
-                missing.append(to_res_path(root, path))
-        return missing, walk.truncated
+            if _file_uid(path) is not None:
+                continue
+            res_path = to_res_path(root, path)
+            missing.append(res_path)
+            if path.suffix.lower() in _UID_EMBEDDED_EXTENSIONS:
+                embedded.append((path, res_path))
+        return missing, embedded, walk.truncated
+
+    async def _generate_uids(
+        self,
+        root: Path,
+        binary: str,
+        count: int,
+        timeout: float,
+    ) -> list[str]:
+        if count <= 0:
+            return []
+        if not _UID_GEN_SCRIPT.is_file():
+            raise GdmcpError(
+                ErrorCode.GODOT_ERROR,
+                f"UID helper script not found: {_UID_GEN_SCRIPT}",
+                hint="Reinstall gdmcp.",
+            )
+        result = await run_command(
+            [
+                binary,
+                "--headless",
+                "--path",
+                str(root),
+                "--script",
+                str(_UID_GEN_SCRIPT),
+                "--",
+                str(count),
+            ],
+            timeout=timeout,
+            cwd=root,
+            max_output_bytes=self._settings.max_output_bytes,
+            max_output_lines=self._settings.max_output_lines,
+            grace=self._settings.kill_grace,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip() or "no output"
+            raise GdmcpError(
+                ErrorCode.GODOT_ERROR,
+                f"Failed to generate UIDs with exit code {result.returncode}: {detail}",
+                hint="Check the Godot binary and project.godot.",
+            )
+        for line in reversed(result.stdout.splitlines()):
+            if not line.startswith(_UID_MARKER):
+                continue
+            try:
+                parsed: object = json.loads(line[len(_UID_MARKER) :])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(parsed, list):
+                continue
+            raw_items = cast(list[object], parsed)
+            uids: list[str] = []
+            for item in raw_items:
+                if not isinstance(item, str) or not item.startswith("uid://"):
+                    uids = []
+                    break
+                uids.append(item)
+            if len(uids) >= count:
+                return uids[:count]
+        raise GdmcpError(
+            ErrorCode.GODOT_ERROR,
+            "Godot UID helper returned no usable UIDs",
+            hint="Check the Godot binary and project.godot.",
+        )
 
     async def update_project_uids(
         self,
@@ -141,7 +238,7 @@ class UidService:
             raise _invalid("dry_run must be a boolean")
         binary, version = await self._require_uid_version()
         update_timeout = _validate_timeout(timeout, self._settings.request_timeout)
-        before, scan_truncated = self._missing_uid_files(root)
+        before, embedded, scan_truncated = self._missing_uid_files(root)
         if dry_run:
             return {
                 "dry_run": True,
@@ -151,6 +248,9 @@ class UidService:
                 "truncated": scan_truncated,
                 "godot_version": version.display,
             }
+        uids = await self._generate_uids(root, binary, len(embedded), update_timeout)
+        for (path, _res_path), uid in zip(embedded, uids, strict=True):
+            _insert_uid_header(path, uid)
         result = await run_command(
             [binary, "--headless", "--path", str(root), "--import"],
             timeout=update_timeout,
@@ -159,7 +259,7 @@ class UidService:
             max_output_lines=self._settings.max_output_lines,
             grace=self._settings.kill_grace,
         )
-        after, after_truncated = self._missing_uid_files(root)
+        after, _, after_truncated = self._missing_uid_files(root)
         after_set = set(after)
         updated = [item for item in before if item not in after_set]
         return {

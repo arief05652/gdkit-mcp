@@ -292,6 +292,9 @@ async def test_uid_tools_with_godot_44(
     project: Path, settings: Settings, manager: DaemonManager
 ) -> None:
     (project / "player.gd").write_text("extends Node\n")
+    (project / "scene.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Root" type="Node"]\n'
+    )
     uid_service = UidService(settings, manager)
     try:
         dry = await uid_service.update_project_uids()
@@ -302,12 +305,20 @@ async def test_uid_tools_with_godot_44(
     missing = dry["missing_uids"]
     assert isinstance(missing, list)
     assert "res://player.gd" in missing
+    assert "res://scene.tscn" in missing
     applied = await uid_service.update_project_uids(dry_run=False)
     assert applied["ok"] is True
     updated = applied["updated"]
     assert isinstance(updated, list)
     assert "res://player.gd" in updated
+    assert "res://scene.tscn" in updated
+    assert applied["missing_uids_after"] == []
     result = await uid_service.get_uid("player.gd")
     uid = result["uid"]
     assert isinstance(uid, str)
     assert uid.startswith("uid://")
+    scene_result = await uid_service.get_uid("scene.tscn")
+    scene_uid = scene_result["uid"]
+    assert isinstance(scene_uid, str)
+    assert scene_uid.startswith("uid://")
+    assert f'uid="{scene_uid}"' in (project / "scene.tscn").read_text()
