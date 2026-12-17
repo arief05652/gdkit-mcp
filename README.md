@@ -49,7 +49,7 @@ git clone https://github.com/arief05652/gd-mcp.git gdkit-mcp
 cd gdkit-mcp
 uv sync
 uv build
-uv tool install dist/gdkit_mcp-0.1.1-py3-none-any.whl
+uv tool install dist/gdkit_mcp-0.1.2-py3-none-any.whl
 ```
 
 You can also install the checkout directly without building first:
@@ -221,6 +221,16 @@ GODOT_BIN=/path/to/godot uv run pytest -q tests/test_daemon_integration.py
 ## CI
 
 GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. A separate integration job installs Godot 4.3 and 4.8 on Linux, macOS, and Windows and runs the daemon, process, headless-check, and UID integration tests. See `.github/workflows/ci.yml`.
+
+## What's new in 0.1.2
+
+- Tool `timeout` arguments are documented as seconds and capped at 300 seconds.
+- Server instructions tell agents to verify gameplay/UI with automation and announce non-headless game windows.
+- Plain JSON values are accepted for common Godot types in node properties and project settings, with clearer type errors.
+- `send_input` and `add_node` schemas include concrete examples.
+- `run_script` supports `headless:false` and `audio_driver` for live audio checks.
+- `project.godot` is auto-detected from the server working directory when `GDMCP_PROJECT` is unset.
+- `delete_file` closes an active daemon scene working copy, and `get_scene_tree` includes explicitly filtered non-storage properties such as `size`.
 
 ## Known limits
 
