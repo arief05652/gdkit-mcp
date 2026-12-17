@@ -1,0 +1,259 @@
+import asyncio
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from gdmcp.config import Settings
+from gdmcp.errors import ErrorCode, GdmcpError
+from gdmcp.godot import GodotVersion
+from gdmcp.output import OutputBuffer, StreamName
+from gdmcp.process import CommandResult, ProcessManager
+from gdmcp.runner import ProcessService
+
+
+class FakeProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.buffer = OutputBuffer()
+        self._running = True
+        self.returncode: int | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def finish(self, code: int = 0) -> None:
+        self._running = False
+        self.returncode = code
+        self.buffer.close()
+
+    async def stop(self, *, grace: float = 0.0) -> int:
+        del grace
+        self.finish(0)
+        return 0
+
+
+class FakeManager:
+    def __init__(self) -> None:
+        self.started: list[tuple[str, list[str], Path | None]] = []
+        self.processes: dict[str, FakeProcess] = {}
+        self.next_pid = 1000
+
+    async def start(
+        self,
+        name: str,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        env: object = None,
+    ) -> FakeProcess:
+        del env
+        process = FakeProcess(self.next_pid)
+        self.next_pid += 1
+        self.started.append((name, list(args), cwd))
+        self.processes[name] = process
+        return process
+
+    def get(self, name: str) -> FakeProcess | None:
+        return self.processes.get(name)
+
+    async def stop_all(self, *, grace: float | None = None) -> None:
+        del grace
+        for process in self.processes.values():
+            if process.is_running:
+                await process.stop()
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "project.godot").write_text('config_version=5\n[application]\nconfig/name="Test"\n')
+    return root.resolve()
+
+
+@pytest.fixture
+def fake_godot(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def detect(binary: str, *, timeout: float) -> GodotVersion:
+        del timeout
+        return GodotVersion(binary=binary, raw="4.8.stable", major=4, minor=8, patch=None)
+
+    monkeypatch.setattr("gdmcp.runner.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.runner.detect_godot_version", detect)
+
+
+@pytest.fixture
+def fake_manager() -> FakeManager:
+    return FakeManager()
+
+
+@pytest.fixture
+def service(
+    project: Path, fake_godot: None, fake_manager: FakeManager
+) -> ProcessService:
+    del fake_godot
+    return ProcessService(
+        Settings(project_path=project, kill_grace=0.1),
+        cast(ProcessManager, fake_manager),
+    )
+
+
+async def test_launch_editor_and_run_project_track_processes(
+    project: Path, fake_manager: FakeManager, service: ProcessService
+) -> None:
+    editor = await service.launch_editor()
+    assert editor["process"] == "editor"
+    assert editor["pid"] == 1000
+    assert fake_manager.started[-1][1] == [
+        "/fake/godot",
+        "--editor",
+        "--path",
+        str(project),
+    ]
+    assert fake_manager.started[-1][2] == project
+
+    game = await service.run_project(headless=True)
+    assert game["process"] == "game"
+    assert game["headless"] is True
+    assert fake_manager.started[-1][1] == [
+        "/fake/godot",
+        "--headless",
+        "--path",
+        str(project),
+    ]
+    status = service.process_status()
+    processes = status["processes"]
+    assert isinstance(processes, dict)
+    assert processes["editor"]["running"] is True
+    assert processes["game"]["running"] is True
+
+    stopped = await service.stop_project()
+    stopped_items = stopped["stopped"]
+    assert isinstance(stopped_items, list)
+    assert stopped_items[0]["process"] == "game"
+    assert stopped_items[0]["returncode"] == 0
+
+    both = await service.stop_project(target="all")
+    both_items = both["stopped"]
+    assert isinstance(both_items, list)
+    assert [item["process"] for item in both_items if isinstance(item, dict)] == [
+        "game",
+        "editor",
+    ]
+
+    again = await service.stop_project()
+    again_items = again["stopped"]
+    assert isinstance(again_items, list)
+    assert again_items[0]["returncode"] == 0
+    with pytest.raises(GdmcpError) as exc:
+        await service.stop_project(target="invalid")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_debug_output_survives_exit_and_is_incremental(
+    project: Path, fake_manager: FakeManager, service: ProcessService
+) -> None:
+    await service.run_project()
+    process = fake_manager.processes[f"game:{project}"]
+    process.buffer.append(StreamName.STDOUT, "one\ntwo\n")
+    process.finish(3)
+
+    first = await service.get_debug_output(cursor=0)
+    assert first["running"] is False
+    assert first["returncode"] == 3
+    entries = first["entries"]
+    assert isinstance(entries, list)
+    assert [entry["text"] for entry in entries if isinstance(entry, dict)] == ["one", "two"]
+    assert first["cursor"] == 2
+
+    second = await service.get_debug_output(cursor=2)
+    assert second["entries"] == []
+    assert second["cursor"] == 2
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_debug_output(cursor=99)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_wait_for_output_pattern_timeout_and_exit(
+    project: Path, fake_manager: FakeManager, service: ProcessService
+) -> None:
+    await service.run_project()
+    process = fake_manager.processes[f"game:{project}"]
+
+    async def emit() -> None:
+        await asyncio.sleep(0.05)
+        process.buffer.append(StreamName.STDOUT, "loading\nready\n")
+
+    task = asyncio.create_task(emit())
+    matched = await service.wait_for_output(pattern="ready", timeout=1.0)
+    await task
+    assert matched["matched"] is True
+    assert matched["timed_out"] is False
+    assert matched["cursor"] == 2
+
+    timed_out = await service.wait_for_output(cursor=2, pattern="never", timeout=0.05)
+    assert timed_out["matched"] is False
+    assert timed_out["timed_out"] is True
+
+    process.finish(0)
+    exited = await service.wait_for_output(cursor=2, pattern="never", timeout=1.0)
+    assert exited["matched"] is False
+    assert exited["timed_out"] is False
+    assert exited["process_exited"] is True
+
+
+async def test_run_headless_check_script_and_project(
+    project: Path,
+    service: ProcessService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (project / "good.gd").write_text("extends Node\n")
+    (project / "bad.gd").write_text("extends Node\nfunc broken(:\n")
+    (project / "bad.cs").write_text("class X {}")
+    (project / "sub").mkdir()
+    (project / "sub" / "other.gd").write_text("extends Node\n")
+    calls: list[list[str]] = []
+    returncodes: dict[str, int] = {}
+
+    async def fake_run_command(args: list[str], **kwargs: object) -> CommandResult:
+        del kwargs
+        calls.append(list(args))
+        script = args[-1]
+        return CommandResult(returncodes.get(script, 0), "out", "err")
+
+    monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
+
+    good = await service.run_headless_check(script_path="good.gd")
+    assert good["ok"] is True
+    assert good["scripts_checked"] == 1
+    assert "--headless" in calls[-1]
+    assert calls[-1][-3:] == ["--check-only", "--script", str(project / "good.gd")]
+
+    returncodes[str(project / "bad.gd")] = 1
+    bad = await service.run_headless_check(script_path="bad.gd")
+    assert bad["ok"] is False
+    assert bad["returncode"] == 1
+    assert bad["failed_script"] == "res://bad.gd"
+
+    project_check = await service.run_headless_check()
+    assert project_check["ok"] is False
+    assert project_check["scripts_checked"] == 1
+    assert project_check["failed_script"] == "res://bad.gd"
+    assert project_check["truncated"] is False
+
+    returncodes.clear()
+    all_good = await service.run_headless_check()
+    assert all_good["ok"] is True
+    assert all_good["scripts_checked"] == 3
+
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_headless_check(script_path="bad.cs")
+    assert exc.value.code is ErrorCode.UNSUPPORTED_LANGUAGE
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_headless_check(script_path="../escape.gd")
+    assert exc.value.code is ErrorCode.OUTSIDE_PROJECT
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_headless_check(timeout=0)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT

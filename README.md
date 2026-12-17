@@ -24,7 +24,7 @@ Environment variables:
 
 See [godot-mcp-audit.md](godot-mcp-audit.md) for the problems this project replaces and [PROGRESS.md](PROGRESS.md) for the current plan and status.
 
-## Scene tools (Phase 2)
+## Tools
 
 Run the MCP server over stdio:
 
@@ -32,7 +32,18 @@ Run the MCP server over stdio:
 GDMCP_PROJECT=/path/to/godot-project GODOT_BIN=/path/to/godot uv run gdmcp
 ```
 
-Tools:
+Status, projects, processes, and files (Phase 3):
+
+- `godot_status`, `get_godot_version`: Godot binary/version, daemon status, and tracked process status.
+- `list_projects`, `get_project_info`: bounded project discovery and cached project metadata/structure.
+- `launch_editor`, `run_project`, `stop_project`: tracked editor/game processes with output buffers.
+- `get_debug_output`, `wait_for_output`: bounded incremental output with cursor and pattern wait.
+- `read_file`, `write_file`, `edit_file`: project-contained atomic text file operations.
+- `search_project`, `list_resources`: bounded text search and Godot resource listing.
+- `run_headless_check`: GDScript parse check for one file or the whole project via Godot exit codes.
+- `get_uid`, `update_project_uids`: Godot 4.4+ resource UIDs; update defaults to dry-run.
+
+Scene tools (Phase 2):
 
 - `get_scene_tree`: inspect the working-copy tree, node paths, scripts, and properties.
 - `create_scene`, `open_scene`, `reload_scene`: manage the active working copy.
@@ -41,6 +52,8 @@ Tools:
 - `save_scene`, `save_scene_as`: persist the working copy to disk.
 
 Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project. The daemon accepts multiple connections, clients reconnect without restarting it, and every mutation is mirrored to `.godot/gdmcp/recovery.scn` so a crash restart restores unsaved edits. A clean shutdown removes the recovery files.
+
+File tools reject paths outside the project, `.godot` paths, and `.cs` files. `list_projects` defaults to the current working directory and skips hidden/heavy directories; pass `root_path` to scan elsewhere. `run_headless_check` uses `--headless --check-only --script` and checks exit codes, not stderr text.
 
 Integration tests use `GODOT_BIN` when available and skip otherwise:
 

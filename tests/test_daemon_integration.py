@@ -11,7 +11,9 @@ import pytest
 from gdmcp.config import Settings
 from gdmcp.daemon import DaemonManager
 from gdmcp.errors import ErrorCode, GdmcpError
+from gdmcp.runner import ProcessService
 from gdmcp.scene import SceneService
+from gdmcp.uid import UidService
 
 
 def _find_godot() -> str | None:
@@ -242,3 +244,70 @@ async def test_project_lock_blocks_second_daemon(
         assert exc.value.code is ErrorCode.DAEMON_UNAVAILABLE
     finally:
         await second.close()
+
+
+@requires_godot
+async def test_run_project_output_and_headless_check(
+    project: Path, settings: Settings
+) -> None:
+    (project / "project.godot").write_text(
+        'config_version=5\n\n[application]\nconfig/name="GdmcpTest"\n'
+        'run/main_scene="res://main.tscn"\n'
+    )
+    (project / "main.gd").write_text(
+        "extends Node\n\nfunc _ready() -> void:\n\tprint(\"READY_MARKER\")\n\tget_tree().quit(0)\n"
+    )
+    (project / "main.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n'
+        '[ext_resource type="Script" path="res://main.gd" id="1"]\n'
+        '[node name="Main" type="Node"]\n'
+        'script = ExtResource("1")\n'
+    )
+    processes = ProcessService(settings)
+    try:
+        started = await processes.run_project(headless=True)
+        assert started["process"] == "game"
+        waited = await processes.wait_for_output(pattern="READY_MARKER", timeout=20.0)
+        assert waited["matched"] is True
+        await processes.stop_project()
+        output = await processes.get_debug_output(cursor=0)
+        entries = output["entries"]
+        assert isinstance(entries, list)
+        assert any(
+            "READY_MARKER" in entry["text"] for entry in entries if isinstance(entry, dict)
+        )
+
+        good = await processes.run_headless_check(script_path="main.gd")
+        assert good["ok"] is True
+        (project / "bad.gd").write_text("extends Node\nfunc broken(:\n")
+        bad = await processes.run_headless_check(script_path="bad.gd")
+        assert bad["ok"] is False
+        assert bad["failed_script"] == "res://bad.gd"
+    finally:
+        await processes.close()
+
+
+@requires_godot
+async def test_uid_tools_with_godot_44(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    (project / "player.gd").write_text("extends Node\n")
+    uid_service = UidService(settings, manager)
+    try:
+        dry = await uid_service.update_project_uids()
+    except GdmcpError as exc:
+        if exc.code is ErrorCode.UNSUPPORTED_VERSION:
+            pytest.skip("Godot 4.4+ required for UID tools")
+        raise
+    missing = dry["missing_uids"]
+    assert isinstance(missing, list)
+    assert "res://player.gd" in missing
+    applied = await uid_service.update_project_uids(dry_run=False)
+    assert applied["ok"] is True
+    updated = applied["updated"]
+    assert isinstance(updated, list)
+    assert "res://player.gd" in updated
+    result = await uid_service.get_uid("player.gd")
+    uid = result["uid"]
+    assert isinstance(uid, str)
+    assert uid.startswith("uid://")

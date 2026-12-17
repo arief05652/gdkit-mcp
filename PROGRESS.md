@@ -1,6 +1,6 @@
 # Progress
 
-Status: Fase 2 selesai (daemon dan tool scene), lanjut Fase 3 (project, proses, dan file).
+Status: Fase 3 selesai (project, proses, dan file), lanjut Fase 4 (kualitas MCP dan rilis).
 
 Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
@@ -17,6 +17,11 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - Python memakai `mypy --strict`; daemon GDScript memakai typed GDScript.
 - Cross-platform: POSIX process group (Linux/macOS) dan Windows Job Object dengan fallback `taskkill`.
 - Debug off default. Output game dibatasi dengan ring buffer dan cursor.
+- `list_projects` dan scan project dibatasi kedalaman, jumlah entri, dan jumlah hasil; symlink dan folder berat (`.godot`, `.git`, `node_modules`, dll.) dilewati.
+- `get_project_info` memakai cache TTL 5 detik dan bisa dipaksa refresh.
+- `read_file`/`write_file`/`edit_file` hanya di dalam project, menolak `.godot` dan `.cs`, menulis atomik, dan mempertahankan line ending.
+- `run_headless_check` menjalankan `godot --headless --check-only --script` per file GDScript dan memakai exit code.
+- Tool UID (`get_uid`, `update_project_uids`) wajib Godot 4.4+; update default dry-run dan eksekusi memakai `--import`.
 
 ## Fase 0: Setup
 
@@ -34,7 +39,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] Typed property parser (`src/gdmcp/properties.py`)
 - [x] Process manager dengan timeout dan kill escalation (`src/gdmcp/process.py`)
 - [x] Output ring buffer dengan cursor (`src/gdmcp/output.py`)
-- [x] Unit test fondasi (118 unit test, 5 integration test daemon)
+- [x] Unit test fondasi (137 unit test, 7 integration test Godot)
 
 ## Fase 2: Daemon dan tool scene
 
@@ -49,14 +54,15 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 
 ## Fase 3: Project, proses, dan file
 
-- [ ] `godot_status`, `get_godot_version` (cache versi)
-- [ ] `list_projects`, `get_project_info` (bounded dan cached)
-- [ ] `launch_editor`, `run_project`, `stop_project`
-- [ ] `get_debug_output`, `wait_for_output`
-- [ ] `read_file`, `write_file`, `edit_file`
-- [ ] `search_project`, `list_resources`
-- [ ] `run_headless_check` (GDScript)
-- [ ] `get_uid`, `update_project_uids` (4.4+, dry-run default)
+- [x] `godot_status`, `get_godot_version` (cache versi)
+- [x] `list_projects`, `get_project_info` (bounded dan cached)
+- [x] `launch_editor`, `run_project`, `stop_project`
+- [x] `get_debug_output`, `wait_for_output`
+- [x] `read_file`, `write_file`, `edit_file`
+- [x] `search_project`, `list_resources`
+- [x] `run_headless_check` (GDScript)
+- [x] `get_uid`, `update_project_uids` (4.4+, dry-run default)
+- [x] Unit test project/file/process/UID dan integration test Godot (output game, headless check, UID dengan Godot 4.4+; 4.3 skip UID)
 
 ## Fase 4: Kualitas MCP dan rilis
 

@@ -207,6 +207,8 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 	match method:
 		"hello":
 			return _handle_hello()
+		"get_uid":
+			return _handle_get_uid(params)
 		"get_scene_tree":
 			return _handle_get_scene_tree(params)
 		"create_scene":
@@ -244,6 +246,37 @@ func _handle_hello() -> Dictionary:
 		"scene_path": _scene_path if not _scene_path.is_empty() else null,
 		"dirty": _dirty,
 	})
+
+
+func _handle_get_uid(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_any_res_path(params.get("path", null), "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Resource not found: " + path, "Check the path and try again.")
+	var uid: int = ResourceLoader.get_resource_uid(path)
+	if uid == -1:
+		return _ok({"path": path, "uid": null})
+	return _ok({"path": path, "uid": ResourceUID.id_to_text(uid)})
+
+
+func _validate_any_res_path(raw: Variant, label: String) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return _fail("invalid_argument", label + " path must be a string")
+	var path: String = raw
+	if not path.begins_with("res://"):
+		return _fail("invalid_argument", label + " path must use res://")
+	var relative: String = path.substr(6)
+	if relative.is_empty() or relative.begins_with("/") or relative.contains("\\"):
+		return _fail("invalid_argument", label + " path must stay inside the project", "Use res://relative/path.")
+	var parts: PackedStringArray = relative.split("/")
+	if parts.is_empty() or parts[0] == ".godot":
+		return _fail("invalid_argument", "Path inside .godot is managed by Godot", "Choose a path outside .godot.")
+	for part in parts:
+		if part.is_empty() or part == "." or part == ".." or part.contains(":"):
+			return _fail("outside_project" if part == ".." else "invalid_argument", "Invalid " + label + " path: " + path)
+	return _ok(path)
 
 
 func _require_scene() -> Dictionary:

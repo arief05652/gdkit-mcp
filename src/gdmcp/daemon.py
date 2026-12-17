@@ -32,6 +32,10 @@ class DaemonBackend(Protocol):
         params: JsonObject | None = None,
     ) -> JsonObject: ...
 
+    async def status(self, project_root: Path) -> JsonObject: ...
+
+    async def statuses(self) -> list[JsonObject]: ...
+
     async def close(self) -> None: ...
 
 
@@ -139,6 +143,30 @@ class GodotDaemon:
                     f"Godot daemon disconnected during {method!r}: {second}{detail}",
                     hint="The daemon was restarted; check project files and retry.",
                 ) from second
+
+    async def status(self) -> JsonObject:
+        if self._process is None or not self._process.is_running:
+            return {
+                "running": False,
+                "pid": None,
+                "project_path": str(self.project_root),
+                "closed": self._closed,
+            }
+        info: JsonObject = {}
+        try:
+            info = await self.request("hello", {})
+        except GdmcpError:
+            info = dict(self._handshake) if self._handshake is not None else {}
+        result: JsonObject = dict(info)
+        result.update(
+            {
+                "running": True,
+                "pid": self.pid,
+                "project_path": str(self.project_root),
+                "closed": self._closed,
+            }
+        )
+        return result
 
     async def close(self) -> None:
         if self._closed and self._process is None and not self._project_lock.held:
@@ -438,6 +466,24 @@ class DaemonManager:
     ) -> JsonObject:
         daemon = await self.get(project_root)
         return await daemon.request(method, params)
+
+    async def status(self, project_root: Path) -> JsonObject:
+        root = resolve_project_root(project_root)
+        async with self._lock:
+            daemon = self._daemons.get(root)
+        if daemon is None:
+            return {
+                "running": False,
+                "pid": None,
+                "project_path": str(root),
+                "closed": False,
+            }
+        return await daemon.status()
+
+    async def statuses(self) -> list[JsonObject]:
+        async with self._lock:
+            daemons = list(self._daemons.values())
+        return [await daemon.status() for daemon in daemons]
 
     async def close(self) -> None:
         async with self._lock:
