@@ -1115,7 +1115,9 @@ def create_server(
             "Run a GDScript file once in Godot and return stdout/stderr. Defaults to headless "
             "with the Dummy audio driver. Set headless=false to use a visible display and real "
             "audio driver for live audio/visual checks; set audio_driver to force a driver. "
-            "Timeout is in seconds."
+            "For headless audio tests, stop players and await a short timer (~0.2s) before quit "
+            "so the Dummy driver releases AudioStreamPlayback objects without ObjectDB leak "
+            "warnings. Timeout is in seconds."
         ),
         annotations=_annotations(
             read_only=False,

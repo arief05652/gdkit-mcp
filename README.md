@@ -228,4 +228,4 @@ GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Pyth
 - `take_screenshot` requires a non-headless game window; headless games return a clear error. Windowed screenshot integration tests skip on CI without a display.
 - `save_scene` detects scene files changed on disk since load/save by content hash. Unsaved in-memory edits inside an open Godot editor window cannot be detected from outside the editor, so save the editor scene or close the editor before saving from the daemon.
 - Windows and macOS runtime behavior is covered by CI after the repository is pushed; local verification here runs Linux.
-- Headless Godot runs with the Dummy audio driver. Projects with active audio streams may print `ObjectDB instances were leaked at exit` warnings on shutdown; this is non-fatal and does not affect the process return code.
+- Headless Godot runs with the Dummy audio driver. `AudioStreamPlayback` instances are released asynchronously by the audio thread; stop players, free nodes, then await a short timer (for example `await create_timer(0.2).timeout`) before `quit(0)` to avoid `ObjectDB instances were leaked at exit` warnings.
