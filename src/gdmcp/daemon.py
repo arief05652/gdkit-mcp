@@ -119,27 +119,48 @@ class GodotDaemon:
             try:
                 return await self._request_with_timeout(method, payload)
             except _DaemonDisconnected:
-                await self._stop_process()
-                await self._ensure_connected()
+                pass
+            # First try to keep the same daemon process and its working copy.
+            if await self._try_reconnect_existing():
                 try:
                     return await self._request_with_timeout(method, payload)
-                except _DaemonDisconnected as second:
-                    tail = self._tail_output()
-                    await self._stop_process()
-                    detail = f" ({tail})" if tail else ""
-                    raise GdmcpError(
-                        ErrorCode.DAEMON_UNAVAILABLE,
-                        f"Godot daemon disconnected during {method!r}: {second}{detail}",
-                        hint="The daemon was restarted; check project files and retry.",
-                    ) from second
+                except _DaemonDisconnected:
+                    pass
+            await self._stop_process()
+            await self._ensure_connected()
+            try:
+                return await self._request_with_timeout(method, payload)
+            except _DaemonDisconnected as second:
+                tail = self._tail_output()
+                await self._stop_process()
+                detail = f" ({tail})" if tail else ""
+                raise GdmcpError(
+                    ErrorCode.DAEMON_UNAVAILABLE,
+                    f"Godot daemon disconnected during {method!r}: {second}{detail}",
+                    hint="The daemon was restarted; check project files and retry.",
+                ) from second
 
     async def close(self) -> None:
         if self._closed and self._process is None and not self._project_lock.held:
             return
         self._closed = True
         async with self._request_lock:
+            await self._send_shutdown()
             await self._stop_process()
             self._project_lock.release()
+
+    async def _send_shutdown(self) -> None:
+        if (
+            self._process is None
+            or not self._process.is_running
+            or self._reader is None
+            or self._writer is None
+        ):
+            return
+        try:
+            await asyncio.wait_for(self._request_once("shutdown", {}), timeout=1.0)
+        except (GdmcpError, TimeoutError, _DaemonDisconnected, ConnectionError, OSError):
+            pass
 
     async def _ensure_connected(self) -> None:
         if (
@@ -151,9 +172,31 @@ class GodotDaemon:
             and not self._reader.at_eof()
         ):
             return
+        if await self._try_reconnect_existing():
+            return
         if self._process is not None:
             await self._stop_process()
         await self._start()
+
+    async def _try_reconnect_existing(self) -> bool:
+        if (
+            self._process is None
+            or not self._process.is_running
+            or self._port is None
+            or self._token is None
+        ):
+            return False
+        await self._drop_connection()
+        try:
+            await self._connect_once(
+                self._port,
+                self._token,
+                timeout=min(self._settings.request_timeout, 5.0),
+            )
+        except (GdmcpError, TimeoutError, OSError, _DaemonDisconnected):
+            await self._drop_connection()
+            return False
+        return True
 
     async def _start(self) -> None:
         if not (self.project_root / "project.godot").is_file():
@@ -206,6 +249,34 @@ class GodotDaemon:
             self._project_lock.release()
             raise
 
+    async def _connect_once(self, port: int, token: str, *, timeout: float) -> None:
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", port, limit=MAX_MESSAGE_BYTES),
+                timeout=timeout,
+            )
+        except (OSError, TimeoutError) as exc:
+            raise _DaemonDisconnected(f"connect failed: {exc}") from exc
+        self._reader = reader
+        self._writer = writer
+        self._token = token
+        try:
+            info = await asyncio.wait_for(
+                self._request_once("hello", {}),
+                timeout=timeout,
+            )
+            protocol = info.get("protocol")
+            if protocol != PROTOCOL_VERSION:
+                raise GdmcpError(
+                    ErrorCode.UNSUPPORTED_VERSION,
+                    f"Unsupported daemon protocol: {protocol!r}",
+                    hint="Update gdmcp and retry.",
+                )
+            self._handshake = info
+        except BaseException:
+            await self._drop_connection()
+            raise
+
     async def _connect_with_retry(
         self,
         process: ManagedProcess,
@@ -225,38 +296,20 @@ class GodotDaemon:
                     f"Godot daemon exited with code {process.returncode}{detail}",
                     hint="Check the project for script errors or invalid project.godot.",
                 )
-            remaining = deadline - loop.time()
+            remaining = max(0.05, deadline - loop.time())
             try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection("127.0.0.1", port, limit=MAX_MESSAGE_BYTES),
-                    timeout=max(0.05, min(0.25, remaining)),
-                )
-            except (OSError, TimeoutError) as exc:
+                await self._connect_once(port, token, timeout=min(0.25, remaining))
+                return
+            except _DaemonDisconnected as exc:
                 last_error = str(exc)
-                await asyncio.sleep(0.05)
-                continue
-            self._reader = reader
-            self._writer = writer
-            self._token = token
-            try:
-                info = await asyncio.wait_for(
-                    self._request_once("hello", {}),
-                    timeout=max(0.05, deadline - loop.time()),
-                )
-            except (GdmcpError, TimeoutError, _DaemonDisconnected) as exc:
+            except GdmcpError as exc:
+                if exc.code in (ErrorCode.UNAUTHORIZED, ErrorCode.UNSUPPORTED_VERSION):
+                    raise
                 last_error = str(exc)
-                await self._drop_connection()
-                await asyncio.sleep(0.05)
-                continue
-            protocol = info.get("protocol")
-            if protocol != PROTOCOL_VERSION:
-                raise GdmcpError(
-                    ErrorCode.UNSUPPORTED_VERSION,
-                    f"Unsupported daemon protocol: {protocol!r}",
-                    hint="Update gdmcp and retry.",
-                )
-            self._handshake = info
-            return
+            except TimeoutError as exc:
+                last_error = str(exc)
+            await self._drop_connection()
+            await asyncio.sleep(0.05)
         tail = self._tail_output()
         detail = f"; output: {tail}" if tail else ""
         raise GdmcpError(

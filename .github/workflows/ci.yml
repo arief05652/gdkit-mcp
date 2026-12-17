@@ -52,3 +52,79 @@ jobs:
 
       - name: Pytest
         run: uv run --locked --python ${{ matrix.python-version }} pytest -q
+
+  integration:
+    name: Integration ${{ matrix.os }} / Godot ${{ matrix.godot }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            godot: "4.3"
+          - os: macos-latest
+            godot: "4.3"
+          - os: windows-latest
+            godot: "4.3"
+          - os: ubuntu-latest
+            godot: "4.8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --locked --python 3.12
+
+      - name: Install Godot (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="Godot_v${{ matrix.godot }}-stable_linux.x86_64.zip"
+          mkdir -p "$RUNNER_TEMP/godot"
+          curl -fsSL -o "$RUNNER_TEMP/godot.zip" \
+            "https://github.com/godotengine/godot/releases/download/${{ matrix.godot }}-stable/$asset"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          binary="$RUNNER_TEMP/godot/Godot_v${{ matrix.godot }}-stable_linux.x86_64"
+          chmod +x "$binary"
+          echo "GODOT_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: Install Godot (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="Godot_v${{ matrix.godot }}-stable_macos.universal.zip"
+          mkdir -p "$RUNNER_TEMP/godot"
+          curl -fsSL -o "$RUNNER_TEMP/godot.zip" \
+            "https://github.com/godotengine/godot/releases/download/${{ matrix.godot }}-stable/$asset"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          binary="$RUNNER_TEMP/godot/Godot.app/Contents/MacOS/Godot"
+          chmod +x "$binary"
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/godot/Godot.app" || true
+          echo "GODOT_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: Install Godot (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = "Godot_v${{ matrix.godot }}-stable_win64.exe.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "godot.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "godot"
+          Invoke-WebRequest -Uri "https://github.com/godotengine/godot/releases/download/${{ matrix.godot }}-stable/$asset" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $binary = Join-Path $dir "Godot_v${{ matrix.godot }}-stable_win64.exe"
+          Add-Content -Path $env:GITHUB_ENV -Value "GODOT_BIN=$binary"
+
+      - name: Godot version
+        run: uv run --locked --python 3.12 python -c "import os, subprocess; print(subprocess.check_output([os.environ['GODOT_BIN'], '--version'], text=True).strip())"
+
+      - name: Integration tests
+        run: uv run --locked --python 3.12 pytest -q tests/test_daemon_integration.py

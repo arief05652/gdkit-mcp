@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 import signal
@@ -141,25 +142,91 @@ async def test_scene_workflow(project: Path, settings: Settings, manager: Daemon
 
 
 @requires_godot
-async def test_daemon_restarts_after_crash(
+async def test_daemon_restarts_after_crash_and_restores_working_copy(
     project: Path, settings: Settings, manager: DaemonManager
 ) -> None:
     service = SceneService(settings, manager)
     await service.create_scene("main.tscn")
+    await service.add_node([{"name": "Unsaved", "type": "Node2D"}])
     daemon = await manager.get(project)
     old_pid = daemon.pid
     assert old_pid is not None
+    assert (project / ".godot" / "gdmcp" / "recovery.scn").is_file()
     os.kill(old_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     await asyncio.sleep(0.2)
 
-    with pytest.raises(GdmcpError) as exc:
-        await service.get_scene_tree()
-    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    tree = await service.get_scene_tree()
     assert daemon.pid is not None
     assert daemon.pid != old_pid
+    assert tree["dirty"] is True
+    root = tree["root"]
+    assert isinstance(root, dict)
+    children = root["children"]
+    assert isinstance(children, list)
+    unsaved = children[0]
+    assert isinstance(unsaved, dict)
+    assert unsaved["name"] == "Unsaved"
 
-    reopened = await service.open_scene("main.tscn")
-    assert reopened["scene_path"] == "res://main.tscn"
+    await service.save_scene()
+    assert "Unsaved" in (project / "main.tscn").read_text()
+
+
+@requires_godot
+async def test_reconnect_and_multiple_connections_keep_working_copy(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    await service.add_node([{"name": "Player", "type": "Node2D"}])
+    daemon = await manager.get(project)
+    original_pid = daemon.pid
+    assert original_pid is not None
+    port = daemon._port
+    token = daemon._token
+    assert port is not None and token is not None
+
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        request = {"id": 99, "token": token, "method": "hello", "params": {}}
+        writer.write((json.dumps(request) + "\n").encode())
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout=5)
+        response = json.loads(line)
+        assert response["ok"] is True
+        assert response["result"]["pid"] == original_pid
+        assert response["result"]["has_scene"] is True
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+    await daemon._drop_connection()
+    tree = await service.get_scene_tree()
+    assert daemon.pid == original_pid
+    root = tree["root"]
+    assert isinstance(root, dict)
+    children = root["children"]
+    assert isinstance(children, list)
+    assert children[0]["name"] == "Player"
+
+
+@requires_godot
+async def test_clean_close_clears_recovery(project: Path, settings: Settings) -> None:
+    manager = DaemonManager(settings)
+    service = SceneService(settings, manager)
+    await service.create_scene("main.tscn")
+    await service.add_node([{"name": "Temp", "type": "Node"}])
+    recovery = project / ".godot" / "gdmcp" / "recovery.scn"
+    assert recovery.is_file()
+    await manager.close()
+    assert not recovery.exists()
+
+    second = DaemonManager(settings)
+    try:
+        with pytest.raises(GdmcpError) as exc:
+            await SceneService(settings, second).get_scene_tree()
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    finally:
+        await second.close()
 
 
 @requires_godot

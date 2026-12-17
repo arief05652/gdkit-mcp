@@ -9,8 +9,9 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - Python 3.12-3.15 (tested), uv, `mcp` Python SDK (`FastMCP` dari `mcp.server.fastmcp`), Pydantic v2. `requires-python = ">=3.12"` tanpa batas atas.
 - Godot 4.3+ editor binary. Godot 3.x dan versi di bawah 4.3 ditolak.
 - GDScript only. Tidak ada dukungan C#, GDExtension, C++, atau Rust.
-- Daemon Godot persisten per project lewat TCP localhost dengan token. Protokol JSON-lines: request `{"id", "token", "method", "params"}`, response `{"id", "ok", "result"|"error"}`.
+- Daemon Godot persisten per project lewat TCP localhost dengan token. Protokol JSON-lines: request `{"id", "token", "method", "params"}`, response `{"id", "ok", "result"|"error"}`. Daemon menerima beberapa koneksi dan client reconnect tanpa restart.
 - Working copy scene di memori daemon. `create_scene` menulis file awal; edit lain di memori sampai `save_scene`/`save_scene_as`.
+- Autosave internal `.godot/gdmcp/recovery.scn` + `recovery.json` setelah mutasi; daemon crash restore working copy. Shutdown bersih menghapus recovery.
 - Lock project memakai file advisory `.godot/gdmcp.lock`; daemon yang crash di-restart otomatis dan request diulang sekali.
 - Path user wajib relatif dan harus resolve di dalam root project. Separator `\` dinormalisasi ke `/`.
 - Python memakai `mypy --strict`; daemon GDScript memakai typed GDScript.
@@ -33,18 +34,18 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] Typed property parser (`src/gdmcp/properties.py`)
 - [x] Process manager dengan timeout dan kill escalation (`src/gdmcp/process.py`)
 - [x] Output ring buffer dengan cursor (`src/gdmcp/output.py`)
-- [x] Unit test fondasi (118 unit test, 3 integration test daemon)
+- [x] Unit test fondasi (118 unit test, 5 integration test daemon)
 
 ## Fase 2: Daemon dan tool scene
 
 - [x] Protokol JSON-lines TCP dan handshake daemon (`src/gdmcp/daemon.py`, `src/gdmcp/daemon.gd`)
 - [x] `daemon.gd`: lifecycle, auth, scene working copy
-- [x] Crash detection, restart, dan lock per project (`src/gdmcp/lock.py`)
+- [x] Crash detection, restart, recovery working copy, reconnect multi-koneksi, dan lock per project (`src/gdmcp/lock.py`)
 - [x] `get_scene_tree`, `create_scene`, `open_scene`, `reload_scene`
 - [x] `add_node` batch dengan typed properties
 - [x] `set_node_property`, `remove_node`, `attach_script`
 - [x] `save_scene`, `save_scene_as`
-- [x] Integration test daemon (skip jika Godot tidak ada; lolos dengan Godot 4.3 dan 4.8)
+- [x] Integration test daemon (skip jika Godot tidak ada; lolos dengan Godot 4.3 dan 4.8; CI job integration memasang Godot di Linux/macOS/Windows)
 
 ## Fase 3: Project, proses, dan file
 
@@ -62,7 +63,7 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [ ] Tool annotations, `outputSchema`, `structuredContent`
 - [ ] Progress notification untuk operasi panjang
 - [ ] Cleanup SIGINT, SIGTERM, SIGHUP
-- [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows (workflow siap, menunggu run GitHub pertama)
+- [x] CI: ruff, mypy, pytest di Python 3.12-3.15 dan OS Linux/macOS/Windows, plus integration test Godot 4.3 di semua OS dan Godot 4.8 di Linux (workflow siap, menunggu run GitHub pertama)
 - [ ] Dokumentasi penggunaan dan konfigurasi MCP client
 
 ## Di luar scope

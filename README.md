@@ -40,7 +40,7 @@ Tools:
 - `set_node_property`, `remove_node`, `attach_script`: edit the working copy.
 - `save_scene`, `save_scene_as`: persist the working copy to disk.
 
-Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project.
+Scene edits stay in the daemon working copy until saved. `create_scene` writes the initial scene file immediately. Each project gets one headless Godot daemon over authenticated localhost JSON-lines TCP; a project lock prevents two daemons from owning the same project. The daemon accepts multiple connections, clients reconnect without restarting it, and every mutation is mirrored to `.godot/gdmcp/recovery.scn` so a crash restart restores unsaved edits. A clean shutdown removes the recovery files.
 
 Integration tests use `GODOT_BIN` when available and skip otherwise:
 
@@ -61,4 +61,4 @@ Godot is not a Python dependency. Put the editor binary on `PATH` or set `GODOT_
 
 ## CI
 
-GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. See `.github/workflows/ci.yml`.
+GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Python 3.12-3.15. Linux jobs also run mypy with the Windows and macOS targets. A separate integration job installs Godot 4.3 on Linux, macOS, and Windows (plus Godot 4.8 on Linux) and runs the daemon integration tests. See `.github/workflows/ci.yml`.

@@ -2,6 +2,9 @@ extends SceneTree
 
 const PROTOCOL_VERSION: int = 1
 const MAX_REQUEST_BYTES: int = 16 * 1024 * 1024
+const RECOVERY_DIR: String = "res://.godot/gdmcp"
+const RECOVERY_SCENE: String = "res://.godot/gdmcp/recovery.scn"
+const RECOVERY_META: String = "res://.godot/gdmcp/recovery.json"
 const SCENE_EXTENSIONS: Array[String] = ["tscn", "scn"]
 const RESOURCE_EXTENSIONS: Array[String] = ["tres", "res", "theme", "material", "gdshader", "shader"]
 const INTERNAL_PROPERTIES: Array[String] = [
@@ -18,15 +21,25 @@ const INTERNAL_PROPERTIES: Array[String] = [
 	"resource_scene_unique_id",
 ]
 
+class PeerConnection:
+	var peer: StreamPeerTCP
+	var buffer: PackedByteArray = PackedByteArray()
+	var closed: bool = false
+
+	func _init(connection: StreamPeerTCP) -> void:
+		peer = connection
+
+
 var _server: TCPServer = TCPServer.new()
-var _peer: StreamPeerTCP = null
-var _buffer: PackedByteArray = PackedByteArray()
+var _peers: Array[PeerConnection] = []
 var _token: String = ""
 var _port: int = 0
 var _root: Node = null
 var _scene_path: String = ""
 var _dirty: bool = false
 var _started_msec: int = 0
+var _shutdown_requested: bool = false
+var _clean_shutdown: bool = false
 
 
 func _initialize() -> void:
@@ -43,73 +56,104 @@ func _initialize() -> void:
 		quit(3)
 		return
 	_started_msec = Time.get_ticks_msec()
+	_restore_recovery()
 	print("gdmcp daemon listening on 127.0.0.1:", _port)
 	process_frame.connect(_on_frame)
 
 
 func _finalize() -> void:
-	if _peer != null:
-		_peer.disconnect_from_host()
-		_peer = null
+	for state in _peers:
+		state.closed = true
+		state.peer.disconnect_from_host()
+		state.buffer.clear()
+	_peers.clear()
 	_server.stop()
+	if _clean_shutdown:
+		_clear_recovery()
 	if _root != null:
 		_root.free()
 		_root = null
 
 
 func _on_frame() -> void:
-	if _peer == null:
-		if _server.is_connection_available():
-			_peer = _server.take_connection()
-			_buffer.clear()
-	else:
-		_peer.poll()
-		if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-			_peer = null
-			_buffer.clear()
+	while _server.is_connection_available():
+		var connection: StreamPeerTCP = _server.take_connection()
+		if connection != null:
+			_peers.append(PeerConnection.new(connection))
+	var index: int = _peers.size() - 1
+	while index >= 0:
+		var state: PeerConnection = _peers[index]
+		state.peer.poll()
+		if state.peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+			_remove_peer_at(index)
 		else:
-			var available: int = _peer.get_available_bytes()
+			var available: int = state.peer.get_available_bytes()
 			if available > 0:
-				var chunk: Array = _peer.get_partial_data(mini(available, 65536))
+				var chunk: Array = state.peer.get_partial_data(mini(available, 65536))
 				var err: int = int(chunk[0])
 				if err == OK:
 					var data: PackedByteArray = chunk[1]
 					if not data.is_empty():
-						_buffer.append_array(data)
-						_process_buffer()
-			if _peer != null and _buffer.size() > MAX_REQUEST_BYTES:
-				_send_response({"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
-				_close_peer()
+						state.buffer.append_array(data)
+						_process_peer_buffer(state)
+			if not state.closed and state.buffer.size() > MAX_REQUEST_BYTES:
+				_send_response(state, {"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
+				_close_peer(state)
+		index -= 1
+	if _shutdown_requested:
+		_shutdown_now()
 	OS.delay_msec(1)
 
 
-func _close_peer() -> void:
-	if _peer != null:
-		_peer.disconnect_from_host()
-		_peer = null
-	_buffer.clear()
+func _remove_peer_at(index: int) -> void:
+	var state: PeerConnection = _peers[index]
+	state.closed = true
+	state.peer.disconnect_from_host()
+	state.buffer.clear()
+	_peers.remove_at(index)
 
 
-func _process_buffer() -> void:
-	while _peer != null:
-		var newline: int = _buffer.find(10)
+func _close_peer(state: PeerConnection) -> void:
+	if state.closed:
+		return
+	state.closed = true
+	state.peer.disconnect_from_host()
+	state.buffer.clear()
+	_peers.erase(state)
+
+
+func _process_peer_buffer(state: PeerConnection) -> void:
+	while not state.closed:
+		var newline: int = state.buffer.find(10)
 		if newline < 0:
 			return
-		var line_bytes: PackedByteArray = _buffer.slice(0, newline)
-		_buffer = _buffer.slice(newline + 1)
+		var line_bytes: PackedByteArray = state.buffer.slice(0, newline)
+		state.buffer = state.buffer.slice(newline + 1)
 		if line_bytes.size() > MAX_REQUEST_BYTES:
-			_send_response({"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
+			_send_response(state, {"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request exceeds maximum line size")})
 			continue
 		var line: String = line_bytes.get_string_from_utf8()
 		if not line.strip_edges().is_empty():
-			_handle_line(line)
+			_handle_line(state, line)
 
 
-func _send_response(response: Dictionary) -> void:
-	if _peer == null:
+func _send_response(state: PeerConnection, response: Dictionary) -> void:
+	if state.closed or state.peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return
 	var line: String = JSON.stringify(response) + "\n"
-	_peer.put_data(line.to_utf8_buffer())
+	state.peer.put_data(line.to_utf8_buffer())
+
+
+func _shutdown_now() -> void:
+	_clean_shutdown = true
+	_clear_recovery()
+	for state in _peers:
+		state.closed = true
+		state.peer.disconnect_from_host()
+		state.buffer.clear()
+	_peers.clear()
+	_server.stop()
+	quit(0)
 
 
 func _error_dict(code: String, message: String, hint: String = "") -> Dictionary:
@@ -127,10 +171,10 @@ func _fail(code: String, message: String, hint: String = "") -> Dictionary:
 	return {"ok": false, "error": _error_dict(code, message, hint)}
 
 
-func _handle_line(line: String) -> void:
+func _handle_line(state: PeerConnection, line: String) -> void:
 	var parsed: Variant = JSON.parse_string(line)
 	if typeof(parsed) != TYPE_DICTIONARY:
-		_send_response({"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request must be a JSON object")})
+		_send_response(state, {"id": null, "ok": false, "error": _error_dict("invalid_argument", "Request must be a JSON object")})
 		return
 	var request: Dictionary = parsed
 	var request_id: Variant = request.get("id", null)
@@ -138,25 +182,25 @@ func _handle_line(line: String) -> void:
 		request_id = int(request_id)
 	var token: Variant = request.get("token", null)
 	if typeof(token) != TYPE_STRING or token != _token:
-		_send_response({"id": request_id, "ok": false, "error": _error_dict("unauthorized", "Authentication failed", "Use the token from the daemon handshake.")})
-		_close_peer()
+		_send_response(state, {"id": request_id, "ok": false, "error": _error_dict("unauthorized", "Authentication failed", "Use the token from the daemon handshake.")})
+		_close_peer(state)
 		return
 	var method: Variant = request.get("method", null)
 	if typeof(method) != TYPE_STRING or str(method).is_empty():
-		_send_response({"id": request_id, "ok": false, "error": _error_dict("invalid_argument", "Request method must be a non-empty string")})
+		_send_response(state, {"id": request_id, "ok": false, "error": _error_dict("invalid_argument", "Request method must be a non-empty string")})
 		return
 	var params_raw: Variant = request.get("params", {})
 	var params: Dictionary = {}
 	if typeof(params_raw) == TYPE_DICTIONARY:
 		params = params_raw
 	elif params_raw != null:
-		_send_response({"id": request_id, "ok": false, "error": _error_dict("invalid_argument", "Request params must be an object")})
+		_send_response(state, {"id": request_id, "ok": false, "error": _error_dict("invalid_argument", "Request params must be an object")})
 		return
 	var outcome: Dictionary = _dispatch(str(method), params)
 	if outcome.get("ok", false):
-		_send_response({"id": request_id, "ok": true, "result": outcome.get("result", {})})
+		_send_response(state, {"id": request_id, "ok": true, "result": outcome.get("result", {})})
 	else:
-		_send_response({"id": request_id, "ok": false, "error": outcome.get("error", _error_dict("godot_error", "Daemon request failed"))})
+		_send_response(state, {"id": request_id, "ok": false, "error": outcome.get("error", _error_dict("godot_error", "Daemon request failed"))})
 
 
 func _dispatch(method: String, params: Dictionary) -> Dictionary:
@@ -183,6 +227,9 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_save_scene()
 		"save_scene_as":
 			return _handle_save_scene_as(params)
+		"shutdown":
+			_shutdown_requested = true
+			return _ok({"shutdown": true})
 		_:
 			return _fail("invalid_argument", "Unknown method: " + method)
 
@@ -195,6 +242,7 @@ func _handle_hello() -> Dictionary:
 		"godot_version": str(version.get("string", "")),
 		"has_scene": _root != null,
 		"scene_path": _scene_path if not _scene_path.is_empty() else null,
+		"dirty": _dirty,
 	})
 
 
@@ -301,6 +349,76 @@ func _clear_scene() -> void:
 		_root = null
 	_scene_path = ""
 	_dirty = false
+	_clear_recovery()
+
+
+func _clear_recovery() -> void:
+	for path in [RECOVERY_SCENE, RECOVERY_META]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _write_recovery() -> void:
+	if _root == null:
+		_clear_recovery()
+		return
+	var absolute_dir: String = ProjectSettings.globalize_path(RECOVERY_DIR)
+	if not DirAccess.dir_exists_absolute(absolute_dir):
+		DirAccess.make_dir_recursive_absolute(absolute_dir)
+	_ensure_owner_recursive(_root, _root)
+	var packed: PackedScene = PackedScene.new()
+	var pack_error: int = packed.pack(_root)
+	if pack_error != OK:
+		printerr("gdmcp daemon: recovery pack failed: ", error_string(pack_error))
+		return
+	var save_error: int = ResourceSaver.save(packed, RECOVERY_SCENE)
+	if save_error != OK:
+		printerr("gdmcp daemon: recovery save failed: ", error_string(save_error))
+		return
+	var file: FileAccess = FileAccess.open(RECOVERY_META, FileAccess.WRITE)
+	if file == null:
+		printerr("gdmcp daemon: recovery metadata open failed")
+		return
+	file.store_string(JSON.stringify({"scene_path": _scene_path, "dirty": _dirty}))
+	file.close()
+
+
+func _restore_recovery() -> void:
+	if not FileAccess.file_exists(RECOVERY_SCENE) or not FileAccess.file_exists(RECOVERY_META):
+		_clear_recovery()
+		return
+	var meta_file: FileAccess = FileAccess.open(RECOVERY_META, FileAccess.READ)
+	if meta_file == null:
+		_clear_recovery()
+		return
+	var meta_text: String = meta_file.get_as_text()
+	meta_file.close()
+	var meta: Variant = JSON.parse_string(meta_text)
+	if typeof(meta) != TYPE_DICTIONARY:
+		_clear_recovery()
+		return
+	var meta_dict: Dictionary = meta
+	var validated: Dictionary = _validate_res_path(meta_dict.get("scene_path", ""), SCENE_EXTENSIONS, "scene")
+	if not validated.get("ok", false):
+		_clear_recovery()
+		return
+	var resource: Resource = ResourceLoader.load(RECOVERY_SCENE) as Resource
+	if resource == null or not (resource is PackedScene):
+		printerr("gdmcp daemon: recovery scene unreadable")
+		_clear_recovery()
+		return
+	var packed: PackedScene = resource
+	var instance: Node = packed.instantiate()
+	if instance == null:
+		_clear_recovery()
+		return
+	_ensure_owner_recursive(instance, instance)
+	if _root != null:
+		_root.free()
+	_root = instance
+	_scene_path = str(validated.get("result", ""))
+	_dirty = bool(meta_dict.get("dirty", true))
+	print("gdmcp daemon: restored recovery for ", _scene_path)
 
 
 func _ensure_directory_for_res_path(path: String) -> void:
@@ -650,6 +768,7 @@ func _open_scene_path(path: String) -> Dictionary:
 	_root = instance
 	_scene_path = path
 	_dirty = false
+	_write_recovery()
 	return _ok({"scene_path": _scene_path})
 
 
@@ -715,6 +834,7 @@ func _handle_add_node(params: Dictionary) -> Dictionary:
 				_rollback_added(added)
 				return applied
 	_dirty = true
+	_write_recovery()
 	var paths: Array = []
 	for node in added:
 		paths.append(_node_path(node))
@@ -757,6 +877,7 @@ func _handle_set_node_property(params: Dictionary) -> Dictionary:
 	if not applied.get("ok", false):
 		return applied
 	_dirty = true
+	_write_recovery()
 	return _ok({
 		"node_path": node_path,
 		"name": str(prop_name),
@@ -779,6 +900,7 @@ func _handle_remove_node(params: Dictionary) -> Dictionary:
 	parent.remove_child(node)
 	node.free()
 	_dirty = true
+	_write_recovery()
 	return _ok({"removed": node_path})
 
 
@@ -801,6 +923,7 @@ func _handle_attach_script(params: Dictionary) -> Dictionary:
 		return _fail("godot_error", "Failed to load GDScript: " + script_path)
 	node.set_script(script_resource as GDScript)
 	_dirty = true
+	_write_recovery()
 	return _ok({"node_path": node_path, "script_path": script_path})
 
 
@@ -822,6 +945,7 @@ func _save_current() -> Dictionary:
 	if save_error != OK:
 		return _fail("godot_error", "Failed to save scene: " + error_string(save_error))
 	_dirty = false
+	_write_recovery()
 	return _ok({"scene_path": _scene_path, "saved": true})
 
 
