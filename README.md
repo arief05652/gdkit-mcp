@@ -192,6 +192,8 @@ Notes:
 - Every tool declares `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` annotations.
 - Results include explicit `outputSchema` definitions and `structuredContent` alongside the text content.
 - Long operations (`run_headless_check`, `update_project_uids`, `wait_for_output`) emit MCP progress notifications when the client supplies a progress token.
+- Server instructions tell agents to verify gameplay/UI changes with automated checks (`run_scene`, `send_input`, `take_screenshot`, `stop_project`) instead of asking the user to play manually. Agents are told to announce non-headless game windows before opening them.
+- Tool `timeout` arguments are in seconds (not milliseconds) and are capped at 300 seconds. Oversized values fail fast with a hint to use `1.5` for `1500 ms`.
 - The server reports its version from the installed package metadata.
 - `SIGINT`, `SIGTERM`, and `SIGHUP` trigger graceful cleanup: tracked editor/game processes are stopped with escalation and Godot daemons are shut down cleanly before exit.
 

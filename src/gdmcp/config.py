@@ -8,6 +8,7 @@ from .errors import ErrorCode, GdmcpError
 from .paths import resolve_project_root
 
 DEFAULT_REQUEST_TIMEOUT = 30.0
+MAX_TIMEOUT_SECONDS = 300.0
 DEFAULT_KILL_GRACE = 2.0
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
 DEFAULT_MAX_OUTPUT_LINES = 2000

@@ -172,8 +172,20 @@ async def test_server_annotations_schemas_version_and_progress(
     server = create_server(Settings(project_path=project), FakeBackend())
     assert server._mcp_server.version == "0.1.0"
 
+    assert server.instructions is not None
+    assert "automated checks" in server.instructions
+    assert "timeout arguments are in seconds" in server.instructions
+
     tools = await server.list_tools()
     assert len(tools) == 52
+    wait_tool = next(tool for tool in tools if tool.name == "wait_for_output")
+    wait_props = wait_tool.inputSchema.get("properties")
+    assert isinstance(wait_props, dict)
+    timeout_schema = wait_props.get("timeout")
+    assert isinstance(timeout_schema, dict)
+    assert "seconds" in str(timeout_schema.get("description", ""))
+    scene_tool = next(tool for tool in tools if tool.name == "run_scene")
+    assert "visible game window" in (scene_tool.description or "")
     for tool in tools:
         assert tool.annotations is not None
         assert tool.annotations.readOnlyHint is not None

@@ -203,6 +203,11 @@ async def test_wait_for_output_pattern_timeout_and_exit(
     assert timed_out["matched"] is False
     assert timed_out["timed_out"] is True
 
+    with pytest.raises(GdmcpError) as exc:
+        await service.wait_for_output(cursor=2, timeout=1000)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert exc.value.hint == "Timeout is in seconds; use 1.5 for 1500 ms."
+
     process.finish(0)
     exited = await service.wait_for_output(cursor=2, pattern="never", timeout=1.0)
     assert exited["matched"] is False
@@ -321,6 +326,10 @@ async def test_run_headless_check_script_and_project(
     with pytest.raises(GdmcpError) as exc:
         await service.run_headless_check(timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_headless_check(timeout=301)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert exc.value.hint == "Timeout is in seconds; use 1.5 for 1500 ms."
 
 
 async def test_run_project_scene_args_and_run_scene(
@@ -414,6 +423,10 @@ async def test_run_script_headless_args_and_validation(
     with pytest.raises(GdmcpError) as exc:
         await service.run_script("test.gd", timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.run_script("test.gd", timeout=1500)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert exc.value.hint == "Timeout is in seconds; use 1.5 for 1500 ms."
 
 
 async def test_send_input_and_screenshot_validation(

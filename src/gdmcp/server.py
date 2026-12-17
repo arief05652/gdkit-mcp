@@ -7,11 +7,12 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from .config import Settings
 from .daemon import DaemonBackend, DaemonManager
@@ -77,6 +78,11 @@ from .results import (
 from .runner import ProcessService
 from .scene import SceneService
 from .uid import UidService
+
+TimeoutParam = Annotated[
+    float | None,
+    Field(description="Timeout in seconds (not milliseconds), max 300."),
+]
 
 
 def _tool_error(exc: GdmcpError) -> ToolError:
@@ -256,7 +262,15 @@ def create_server(
         "gdmcp",
         instructions=(
             "Godot 4 GDScript project server. Scene edits happen in a persistent "
-            "in-memory working copy; call save_scene or save_scene_as to persist."
+            "in-memory working copy; call save_scene or save_scene_as to persist. "
+            "Verify gameplay and UI changes with automated checks instead of asking "
+            "the user to play the game. For gameplay logic, add or run a headless "
+            "test script with run_script or run_headless_check. For visual checks, "
+            "run non-headless, drive input with send_input, inspect with "
+            "take_screenshot, and always stop the process with stop_project. Before "
+            "starting a non-headless process, tell the user that a game window will "
+            "open and that you will close it after the check. All timeout arguments "
+            "are in seconds; use 1.5 for 1500 ms."
         ),
         lifespan=lifespan,
     )
@@ -415,7 +429,11 @@ def create_server(
 
     @server.tool(
         name="run_project",
-        description="Run the project and track its process and bounded debug output.",
+        description=(
+            "Run the project and track its process and bounded debug output. "
+            "headless=false opens a visible game window; tell the user before calling. "
+            "Prefer headless=true for automated checks when screenshots are unnecessary."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -446,7 +464,11 @@ def create_server(
 
     @server.tool(
         name="run_scene",
-        description="Run a specific scene with optional headless mode, quit-after, and user args.",
+        description=(
+            "Run a specific scene with optional headless mode, quit-after, and user args. "
+            "headless=false opens a visible game window; tell the user before calling. "
+            "Use send_input and take_screenshot for automated verification, then stop_project."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -477,7 +499,10 @@ def create_server(
 
     @server.tool(
         name="send_input",
-        description="Inject action, key, mouse motion, or mouse button input into the running game.",
+        description=(
+            "Inject action, key, mouse motion, or mouse button input into the running game "
+            "for automated gameplay verification."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -499,7 +524,10 @@ def create_server(
 
     @server.tool(
         name="take_screenshot",
-        description="Capture the running game viewport to a PNG inside the project.",
+        description=(
+            "Capture the running game viewport to a PNG inside the project for automated "
+            "visual verification. Inspect the returned path after send_input."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -521,7 +549,10 @@ def create_server(
 
     @server.tool(
         name="stop_project",
-        description="Stop the tracked game, editor, or both processes with escalation.",
+        description=(
+            "Stop the tracked game, editor, or both processes with escalation. "
+            "Call after non-headless test runs to close the game window."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=True,
@@ -570,7 +601,11 @@ def create_server(
 
     @server.tool(
         name="wait_for_output",
-        description="Wait for new process output or a substring pattern until timeout or exit.",
+        description=(
+            "Wait for new process output or a substring pattern until timeout or exit. "
+            "Timeout is in seconds, not milliseconds. Returns when any new output arrives "
+            "if pattern is omitted; game input and gameplay do not produce output."
+        ),
         annotations=_annotations(
             read_only=True,
             destructive=False,
@@ -582,7 +617,7 @@ def create_server(
         project_path: str | None = None,
         cursor: int = 0,
         pattern: str | None = None,
-        timeout: float | None = None,
+        timeout: TimeoutParam = None,
         max_bytes: int | None = None,
         process: str = "game",
     ) -> WaitForOutputResult:
@@ -985,7 +1020,10 @@ def create_server(
 
     @server.tool(
         name="run_headless_check",
-        description="Parse-check one GDScript file or every .gd file using headless Godot.",
+        description=(
+            "Parse-check one GDScript file or every .gd file using headless Godot. "
+            "Timeout is in seconds."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -996,7 +1034,7 @@ def create_server(
         ctx: Context[Any, Any, Any],
         project_path: str | None = None,
         script_path: str | None = None,
-        timeout: float | None = None,
+        timeout: TimeoutParam = None,
     ) -> HeadlessCheckResult:
         try:
             return cast(
@@ -1013,7 +1051,10 @@ def create_server(
 
     @server.tool(
         name="run_script",
-        description="Run a GDScript file once in headless Godot and return stdout/stderr.",
+        description=(
+            "Run a GDScript file once in headless Godot and return stdout/stderr. "
+            "Timeout is in seconds."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=False,
@@ -1025,7 +1066,7 @@ def create_server(
         script_path: str,
         project_path: str | None = None,
         args: list[str] | None = None,
-        timeout: float | None = None,
+        timeout: TimeoutParam = None,
     ) -> RunScriptResult:
         try:
             return cast(
@@ -1057,7 +1098,10 @@ def create_server(
 
     @server.tool(
         name="update_project_uids",
-        description="Report missing resource UIDs (dry-run) or import the project to update them.",
+        description=(
+            "Report missing resource UIDs (dry-run) or import the project to update them. "
+            "Timeout is in seconds."
+        ),
         annotations=_annotations(
             read_only=False,
             destructive=True,
@@ -1068,7 +1112,7 @@ def create_server(
         ctx: Context[Any, Any, Any],
         project_path: str | None = None,
         dry_run: bool = True,
-        timeout: float | None = None,
+        timeout: TimeoutParam = None,
     ) -> UpdateUidsResult:
         try:
             return cast(

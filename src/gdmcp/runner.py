@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
-from .config import Settings
+from .config import MAX_TIMEOUT_SECONDS, Settings
 from .errors import ErrorCode, GdmcpError
 from .godot import detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject, JsonValue
@@ -196,6 +196,11 @@ def _validate_timeout(value: float | None, default: float) -> float:
     timeout = float(timeout)
     if not math.isfinite(timeout) or timeout <= 0:
         raise _invalid(f"timeout must be finite and greater than 0, got {timeout!r}")
+    if timeout > MAX_TIMEOUT_SECONDS:
+        raise _invalid(
+            f"timeout must not exceed {MAX_TIMEOUT_SECONDS:g} seconds, got {timeout!r}",
+            hint="Timeout is in seconds; use 1.5 for 1500 ms.",
+        )
     return timeout
 
 

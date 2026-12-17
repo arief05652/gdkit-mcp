@@ -182,6 +182,10 @@ async def test_update_project_uids_dry_run_and_apply(
     with pytest.raises(GdmcpError) as exc:
         await service.update_project_uids(timeout=0)
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.update_project_uids(timeout=301)
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    assert exc.value.hint == "Timeout is in seconds; use 1.5 for 1500 ms."
 
     (project / "broken_scene.tscn").write_text("[gd_scene format=3]\n")
 

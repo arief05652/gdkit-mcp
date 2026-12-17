@@ -3,7 +3,7 @@ import re
 import secrets
 from pathlib import Path
 
-from .config import Settings
+from .config import MAX_TIMEOUT_SECONDS, Settings
 from .daemon import DaemonBackend
 from .errors import ErrorCode, GdmcpError
 from .files import atomic_write_text
@@ -35,6 +35,11 @@ def _validate_timeout(value: float | None, default: float) -> float:
     timeout = float(timeout)
     if not math.isfinite(timeout) or timeout <= 0:
         raise _invalid(f"timeout must be finite and greater than 0, got {timeout!r}")
+    if timeout > MAX_TIMEOUT_SECONDS:
+        raise _invalid(
+            f"timeout must not exceed {MAX_TIMEOUT_SECONDS:g} seconds, got {timeout!r}",
+            hint="Timeout is in seconds; use 1.5 for 1500 ms.",
+        )
     return timeout
 
 
