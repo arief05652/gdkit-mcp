@@ -381,10 +381,8 @@ def create_server(
             "return structured diagnostics; re-check with check_script. Use domain "
             "helpers for materials, shaders, animations, audio buses, and themes. "
             "Use batch_edit for multi-scene edits with automatic rollback and "
-            "undo_last_batch to undo; use scaffold_project for new projects. After "
-            "implementing a feature, report a short input/output token usage summary "
-            "when your client exposes token usage. All timeout arguments are in "
-            "seconds; use 1.5 for 1500 ms."
+            "undo_last_batch to undo; use scaffold_project for new projects. All "
+            "timeout arguments are in seconds; use 1.5 for 1500 ms."
         ),
         lifespan=lifespan,
     )

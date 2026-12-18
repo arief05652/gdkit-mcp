@@ -199,7 +199,6 @@ async def test_server_annotations_schemas_version_and_progress(
     assert server.instructions is not None
     assert "automated checks" in server.instructions
     assert "timeout arguments are in seconds" in server.instructions
-    assert "token usage" in server.instructions
 
     tools = await server.list_tools()
     assert len(tools) == 76
