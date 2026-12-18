@@ -42,6 +42,13 @@ def test_parse_diagnostics_structured_errors() -> None:
             "severity": "error",
         }
     ]
+    ansi = (
+        "\x1b[31mSCRIPT ERROR:\x1b[0m Parse Error: bad token\n"
+        "\x1b[90m  at: GDScript::reload (res://scripts/player.gd:2)\x1b[0m\n"
+    )
+    assert parse_diagnostics(ansi, "res://fallback.gd")[0]["line"] == 2
+    bare = "SCRIPT ERROR: Parse Error: bad\n  at: GDScript::reload res://scripts/player.gd:6\n"
+    assert parse_diagnostics(bare, "res://fallback.gd")[0]["line"] == 6
 
 
 @pytest.fixture

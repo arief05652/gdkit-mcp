@@ -11,11 +11,15 @@ from .process import run_command
 from .project import require_project_root, resolve_root
 
 _AT_LOCATION = re.compile(
-    r"^\s*at:\s+\S+\s+\((?P<path>res://[^:()]+):(?P<line>\d+)(?::(?P<column>\d+))?\)"
+    r"\((?P<path>res://[^()\s:]+):(?P<line>\d+)(?::(?P<column>\d+))?\)"
+)
+_BARE_LOCATION = re.compile(
+    r"(?P<path>res://[^\s():]+):(?P<line>\d+)(?::(?P<column>\d+))?"
 )
 _DIRECT_LOCATION = re.compile(
     r"(?P<path>res://[^\s:()]+):(?P<line>\d+)(?::(?P<column>\d+))?\s*[-:]\s*(?P<message>.+)$"
 )
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SCRIPT_ERROR_PREFIX = "SCRIPT ERROR:"
 
 
@@ -39,18 +43,21 @@ def _validate_timeout(value: float | None, default: float) -> float:
 
 
 def parse_diagnostics(output: str, fallback_path: str = "") -> list[JsonObject]:
-    lines = output.splitlines()
+    cleaned = _ANSI_ESCAPE.sub("", output)
+    lines = cleaned.splitlines()
     diagnostics: list[JsonObject] = []
     for index, raw_line in enumerate(lines):
         line = raw_line.strip()
         if line.startswith(_SCRIPT_ERROR_PREFIX):
             message = line[len(_SCRIPT_ERROR_PREFIX) :].strip()
             location = None
-            if index + 1 < len(lines):
-                location = _AT_LOCATION.match(lines[index + 1])
+            for next_line in lines[index + 1 : index + 4]:
+                location = _AT_LOCATION.search(next_line)
+                if location is not None:
+                    break
             if location is None:
                 for next_line in lines[index + 1 : index + 4]:
-                    location = _AT_LOCATION.match(next_line)
+                    location = _BARE_LOCATION.search(next_line)
                     if location is not None:
                         break
             diagnostics.append(
