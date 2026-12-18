@@ -11,6 +11,32 @@ from .properties import parse_properties, parse_property_value
 
 SCENE_EXTENSIONS = frozenset({".tscn", ".scn"})
 EDITABLE_RESOURCE_EXTENSIONS = frozenset({".tres", ".res", ".theme", ".material"})
+READABLE_RESOURCE_EXTENSIONS = frozenset(
+    {
+        ".tres",
+        ".res",
+        ".theme",
+        ".material",
+        ".gdshader",
+        ".shader",
+        ".gdshaderinc",
+        ".tscn",
+        ".scn",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".svg",
+        ".bmp",
+        ".tga",
+        ".ogg",
+        ".wav",
+        ".mp3",
+        ".ttf",
+        ".otf",
+        ".gd",
+    }
+)
 _ALLOWED_NODE_SPEC_KEYS = frozenset({"parent", "name", "type", "properties"})
 _BAD_NODE_NAME_CHARS = frozenset({"/", "\\", ":", "@", '"', "%", "\n", "\r", "\t"})
 
@@ -116,6 +142,7 @@ class SceneService:
         path: object,
         *,
         must_exist: bool,
+        extensions: frozenset[str] = EDITABLE_RESOURCE_EXTENSIONS,
     ) -> tuple[Path, str]:
         if not isinstance(path, str) or not path:
             raise _invalid("Resource path must be a non-empty string")
@@ -126,8 +153,8 @@ class SceneService:
             expect="file",
             deny_godot_dir=True,
         )
-        if resolved.suffix.lower() not in EDITABLE_RESOURCE_EXTENSIONS:
-            allowed = ", ".join(sorted(EDITABLE_RESOURCE_EXTENSIONS))
+        if resolved.suffix.lower() not in extensions:
+            allowed = ", ".join(sorted(extensions))
             raise _invalid(
                 f"Unsupported resource extension: {resolved.suffix or '<none>'}",
                 hint=f"Allowed extensions: {allowed}.",
@@ -177,6 +204,44 @@ class SceneService:
                 names.append(item)
             params["properties"] = names
         return await self._manager.request(root, "get_scene_tree", params)
+
+    async def get_class_info(
+        self,
+        class_name: str,
+        project_path: str | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(class_name, str) or not class_name or "\x00" in class_name:
+            raise _invalid("class_name must be a non-empty string without NUL characters")
+        return await self._manager.request(root, "get_class_info", {"class_name": class_name})
+
+    async def get_resource(
+        self,
+        path: str,
+        project_path: str | None = None,
+        *,
+        properties: Sequence[str] | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        _, res_path = self._resource_path(
+            root,
+            path,
+            must_exist=True,
+            extensions=READABLE_RESOURCE_EXTENSIONS,
+        )
+        params: JsonObject = {"path": res_path}
+        if properties is not None:
+            if isinstance(properties, (str, bytes)) or not isinstance(properties, Sequence):
+                raise _invalid("properties must be a list of property names or null")
+            names: list[JsonValue] = []
+            for index, item in enumerate(properties):
+                if not isinstance(item, str) or not item or "\x00" in item:
+                    raise _invalid(
+                        f"properties[{index}] must be a non-empty string without NUL characters"
+                    )
+                names.append(item)
+            params["properties"] = names
+        return await self._manager.request(root, "get_resource", params)
 
     async def create_scene(
         self,
@@ -381,6 +446,65 @@ class SceneService:
         if new_name is not None:
             params["new_name"] = _validate_node_name(new_name)
         return await self._manager.request(root, "reparent_node", params)
+
+    async def instantiate_scene(
+        self,
+        scene_path: str,
+        project_path: str | None = None,
+        *,
+        parent: str = ".",
+        name: str | None = None,
+        properties: Mapping[str, object] | None = None,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        _, res_path = self._scene_path(root, scene_path, must_exist=True, overwrite=False)
+        if properties is not None and not isinstance(properties, Mapping):
+            raise _invalid("properties must be an object")
+        params: JsonObject = {
+            "scene_path": res_path,
+            "parent": _validate_node_path(parent),
+        }
+        if name is not None:
+            params["name"] = _validate_node_name(name)
+        if properties is not None:
+            params["properties"] = parse_properties(properties, project_root=root)
+        return await self._manager.request(root, "instantiate_scene", params)
+
+    async def create_inherited_scene(
+        self,
+        path: str,
+        base_path: str,
+        project_path: str | None = None,
+        *,
+        root_name: str | None = None,
+        overwrite: bool = False,
+        discard: bool = False,
+    ) -> JsonObject:
+        root = self._root(project_path)
+        if not isinstance(overwrite, bool) or not isinstance(discard, bool):
+            raise _invalid("overwrite and discard must be booleans")
+        resolved, res_path = self._scene_path(
+            root,
+            path,
+            must_exist=False,
+            overwrite=overwrite,
+        )
+        if resolved.suffix.lower() != ".tscn":
+            raise _invalid(
+                "Inherited scenes must use the .tscn extension",
+                hint="Pass a path like scenes/locked_door.tscn.",
+            )
+        _, base_res_path = self._scene_path(root, base_path, must_exist=True, overwrite=False)
+        params: JsonObject = {
+            "path": res_path,
+            "base_path": base_res_path,
+            "overwrite": overwrite,
+            "discard": discard,
+        }
+        if root_name is not None:
+            params["root_name"] = _validate_node_name(root_name)
+        self._ensure_parent(resolved)
+        return await self._manager.request(root, "create_inherited_scene", params)
 
     async def add_node_group(
         self,

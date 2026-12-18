@@ -197,6 +197,11 @@ Notes:
 - `set_node_property`, `set_node_properties`, `add_node`, and `set_project_setting` accept plain JSON for common Godot types based on the target type: `Vector2`/`Vector3` arrays or `{x,y}`, `Color` arrays, `{r,g,b,a}`, or `#rrggbb`, and `Rect2` arrays. Typed wrappers such as `{"type":"Vector2","value":[x,y]}` remain supported.
 - `send_input` events are documented in the tool schema: `action`, `key`, `mouse_motion`, and `mouse_button`. Pressed keys/actions stay held until a matching `pressed:false` event.
 - `run_script` defaults to headless with the Dummy audio driver. Pass `headless:false` (and optionally `audio_driver`) for live audio/display checks.
+- Runtime tools inspect the running game through the bridge: `get_game_tree`, `get_node_info`, `get_ui_elements`, `get_game_state`, `eval_game`, and `wait_for_condition`. `eval_game` evaluates read-only GDScript expressions against a node; assignments, IO, and mutating methods are rejected.
+- `get_class_info` returns ClassDB property metadata and defaults; `get_resource` loads a resource through Godot and returns serialized properties.
+- `instantiate_scene` adds another scene as a child instance; `create_inherited_scene` creates and opens a `.tscn` inherited from a base scene. Saving an inherited scene preserves the base instance and writes only property overrides and added nodes.
+- `run_tests` discovers GDScript suites under `tests/` (or another project directory), supports `filter`, and returns per-test pass/fail results. Suites extend `res://.godot/gdmcp/test_suite.gd`, define `test_*` methods, and may define `setup`, `teardown`, `setup_suite`, and `teardown_suite`. The suite helper provides `assert_true`, `assert_false`, `assert_eq`, `assert_ne`, `assert_null`, `assert_not_null`, `assert_contains`, `assert_gt`, and `assert_lt`.
+- `import_project` runs headless `--import`. `export_project` validates a preset in `export_presets.cfg` and runs `--export-release` or `--export-debug` to a path inside the project.
 - `delete_file` on a `.tscn`/`.scn` file that is the active daemon scene closes the working copy automatically; `delete_scene` still provides dirty-scene confirmation.
 - The server reports its version from the installed package metadata.
 - `SIGINT`, `SIGTERM`, and `SIGHUP` trigger graceful cleanup: tracked editor/game processes are stopped with escalation and Godot daemons are shut down cleanly before exit.
@@ -239,3 +244,7 @@ GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Pyth
 - `save_scene` detects scene files changed on disk since load/save by content hash. Unsaved in-memory edits inside an open Godot editor window cannot be detected from outside the editor, so save the editor scene or close the editor before saving from the daemon.
 - Windows and macOS runtime behavior is covered by CI after the repository is pushed; local verification here runs Linux.
 - Headless Godot runs with the Dummy audio driver. `AudioStreamPlayback` instances are released asynchronously by the audio thread; stop players, free nodes, then await a short timer (for example `await create_timer(0.2).timeout`) before `quit(0)` to avoid `ObjectDB instances were leaked at exit` warnings.
+- `eval_game` is a read-only expression guard, not a sandbox. It blocks assignments, IO, and common mutating methods, but project scripts and engine calls can still have side effects; use it for inspection.
+- `run_tests` timeout covers the whole headless Godot process, not each individual test. A hanging test fails the run with a timeout error.
+- `export_project` requires export templates installed for the target preset. Output paths must stay inside the project directory.
+- Inherited scenes can preserve property overrides and added nodes; removing a node that exists in the base scene blocks save with a clear error.

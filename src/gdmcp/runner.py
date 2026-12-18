@@ -240,6 +240,49 @@ def _validate_user_args(value: Sequence[str] | None) -> list[str]:
     return result
 
 
+def _validate_property_names(value: object) -> list[JsonValue]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise _invalid("properties must be a list of property names or null")
+    names: list[JsonValue] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item or "\x00" in item:
+            raise _invalid(f"properties[{index}] must be a non-empty string without NUL characters")
+        names.append(item)
+    return names
+
+
+def _validate_expression(value: object) -> str:
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise _invalid("expression must be a non-empty string without NUL characters")
+    if len(value) > 4000:
+        raise _invalid("expression must be at most 4000 characters")
+    return value
+
+
+def _validate_eval_args(value: object) -> list[JsonValue]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise _invalid("args must be a list of JSON values or null")
+    if len(value) > 100:
+        raise _invalid("args must contain at most 100 entries")
+    result: list[JsonValue] = []
+    for index, item in enumerate(value):
+        try:
+            json.dumps(item, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise _invalid(f"args[{index}] is not JSON-serializable: {exc}") from exc
+        result.append(cast(JsonValue, item))
+    return result
+
+
+def _validate_interval(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid("interval must be a number")
+    interval = float(value)
+    if not math.isfinite(interval) or interval <= 0:
+        raise _invalid(f"interval must be finite and greater than 0, got {interval!r}")
+    return interval
+
+
 def _resolve_scene_arg(root: Path, scene: object) -> str:
     if not isinstance(scene, str) or not scene:
         raise _invalid("scene must be a non-empty string")
@@ -503,11 +546,18 @@ class ProcessService:
             )
         return process, info
 
-    async def _bridge_request(self, root: Path, method: str, params: JsonObject) -> JsonObject:
+    async def _bridge_request(
+        self,
+        root: Path,
+        method: str,
+        params: JsonObject,
+        *,
+        timeout: float | None = None,
+    ) -> JsonObject:
         process, info = self._require_bridge(root)
         loop = asyncio.get_running_loop()
-        timeout = self._settings.request_timeout
-        deadline = loop.time() + timeout
+        request_timeout = self._settings.request_timeout if timeout is None else timeout
+        deadline = loop.time() + request_timeout
         last_error = "connection refused"
         reader: asyncio.StreamReader | None = None
         writer: asyncio.StreamWriter | None = None
@@ -537,7 +587,7 @@ class ProcessService:
         if reader is None or writer is None:
             raise GdmcpError(
                 ErrorCode.TIMEOUT,
-                f"Game bridge did not accept connection within {timeout}s: {last_error}",
+                f"Game bridge did not accept connection within {request_timeout}s: {last_error}",
                 hint="Wait for the game to start or check its output.",
             )
         active_reader = reader
@@ -557,7 +607,7 @@ class ProcessService:
         except TimeoutError as exc:
             raise GdmcpError(
                 ErrorCode.TIMEOUT,
-                f"Game bridge request {method!r} timed out after {timeout}s",
+                f"Game bridge request {method!r} timed out after {request_timeout}s",
                 hint="Check the game process state and output.",
             ) from exc
         except (ConnectionError, OSError, RuntimeError) as exc:
@@ -656,6 +706,146 @@ class ProcessService:
             "height": int(cast(float, height)),
             "bytes": int(cast(float, size_raw)),
         }
+
+    async def get_game_tree(
+        self,
+        project_path: str | None = None,
+        *,
+        include_properties: bool = True,
+        node_path: str | None = None,
+        properties: Sequence[str] | None = None,
+        max_depth: int = 32,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        if not isinstance(include_properties, bool):
+            raise _invalid("include_properties must be a boolean")
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 128:
+            raise _invalid("max_depth must be an integer between 1 and 128")
+        params: JsonObject = {
+            "include_properties": include_properties,
+            "max_depth": max_depth,
+        }
+        if node_path is not None:
+            if not isinstance(node_path, str) or not node_path or "\x00" in node_path:
+                raise _invalid("node_path must be a non-empty string or null")
+            params["node_path"] = node_path
+        if properties is not None:
+            params["properties"] = _validate_property_names(properties)
+        result = await self._bridge_request(root, "get_scene_tree", params)
+        scene_path = result.get("scene_path")
+        root_data = result.get("root")
+        if not isinstance(scene_path, str) or not isinstance(root_data, dict):
+            raise GdmcpError(ErrorCode.PROCESS_ERROR, "Game bridge returned an invalid scene tree")
+        return {"scene_path": scene_path, "root": root_data}
+
+    async def get_node_info(
+        self,
+        node_path: str = ".",
+        project_path: str | None = None,
+        *,
+        properties: Sequence[str] | None = None,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        if not isinstance(node_path, str) or not node_path or "\x00" in node_path:
+            raise _invalid("node_path must be a non-empty string")
+        params: JsonObject = {"node_path": node_path}
+        if properties is not None:
+            params["properties"] = _validate_property_names(properties)
+        return await self._bridge_request(root, "get_node_info", params)
+
+    async def get_ui_elements(
+        self,
+        project_path: str | None = None,
+        *,
+        visible_only: bool = False,
+        max_results: int = 500,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        if not isinstance(visible_only, bool):
+            raise _invalid("visible_only must be a boolean")
+        if isinstance(max_results, bool) or not isinstance(max_results, int) or not 1 <= max_results <= 5000:
+            raise _invalid("max_results must be an integer between 1 and 5000")
+        return await self._bridge_request(
+            root,
+            "get_ui_elements",
+            {"visible_only": visible_only, "max_results": max_results},
+        )
+
+    async def get_game_state(self, project_path: str | None = None) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        return await self._bridge_request(root, "get_state", {})
+
+    async def eval_game(
+        self,
+        expression: str,
+        project_path: str | None = None,
+        *,
+        node_path: str = ".",
+        args: Sequence[object] | None = None,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        expression_text = _validate_expression(expression)
+        if not isinstance(node_path, str) or not node_path or "\x00" in node_path:
+            raise _invalid("node_path must be a non-empty string")
+        params: JsonObject = {
+            "expression": expression_text,
+            "node_path": node_path,
+            "args": [] if args is None else _validate_eval_args(args),
+        }
+        return await self._bridge_request(root, "eval", params)
+
+    async def wait_for_condition(
+        self,
+        expression: str,
+        project_path: str | None = None,
+        *,
+        node_path: str = ".",
+        timeout: float | None = None,
+        interval: float = 0.1,
+    ) -> JsonObject:
+        root = require_project_root(resolve_root(self._settings, project_path))
+        expression_text = _validate_expression(expression)
+        if not isinstance(node_path, str) or not node_path or "\x00" in node_path:
+            raise _invalid("node_path must be a non-empty string")
+        wait_timeout = _validate_timeout(timeout, 10.0)
+        wait_interval = _validate_interval(interval)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + wait_timeout
+        attempts = 0
+        last_value: JsonValue = None
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return {
+                    "expression": expression_text,
+                    "matched": False,
+                    "timed_out": True,
+                    "value": last_value,
+                    "attempts": attempts,
+                    "elapsed_seconds": loop.time() - started,
+                }
+            attempts += 1
+            result = await self._bridge_request(
+                root,
+                "eval",
+                {"expression": expression_text, "node_path": node_path, "args": []},
+                timeout=max(0.05, min(remaining, self._settings.request_timeout)),
+            )
+            last_value = result.get("value")
+            if result.get("truthy") is True:
+                return {
+                    "expression": expression_text,
+                    "matched": True,
+                    "timed_out": False,
+                    "value": last_value,
+                    "attempts": attempts,
+                    "elapsed_seconds": loop.time() - started,
+                }
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                continue
+            await asyncio.sleep(min(wait_interval, remaining))
 
     async def stop_project(
         self,

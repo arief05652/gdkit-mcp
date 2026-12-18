@@ -104,6 +104,7 @@ var _token: String = ""
 var _port: int = 0
 var _root: Node = null
 var _scene_path: String = ""
+var _inherited_base_path: String = ""
 var _scene_disk_hash: String = ""
 var _dirty: bool = false
 var _started_msec: int = 0
@@ -275,6 +276,10 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_get_uid(params)
 		"get_scene_tree":
 			return _handle_get_scene_tree(params)
+		"get_class_info":
+			return _handle_get_class_info(params)
+		"get_resource":
+			return _handle_get_resource(params)
 		"create_scene":
 			return _handle_create_scene(params)
 		"open_scene":
@@ -295,6 +300,10 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_duplicate_node(params)
 		"reparent_node":
 			return _handle_reparent_node(params)
+		"instantiate_scene":
+			return _handle_instantiate_scene(params)
+		"create_inherited_scene":
+			return _handle_create_inherited_scene(params)
 		"add_node_group":
 			return _handle_add_node_group(params)
 		"remove_node_group":
@@ -510,6 +519,7 @@ func _clear_scene() -> void:
 		_root.free()
 		_root = null
 	_scene_path = ""
+	_inherited_base_path = ""
 	_scene_disk_hash = ""
 	_dirty = false
 	_clear_recovery()
@@ -547,7 +557,11 @@ func _write_recovery() -> void:
 	if file == null:
 		printerr("gdmcp daemon: recovery metadata open failed")
 		return
-	file.store_string(JSON.stringify({"scene_path": _scene_path, "dirty": _dirty}))
+	file.store_string(JSON.stringify({
+		"scene_path": _scene_path,
+		"dirty": _dirty,
+		"inherited_base_path": _inherited_base_path,
+	}))
 	file.close()
 
 
@@ -585,6 +599,11 @@ func _restore_recovery() -> void:
 		_root.free()
 	_root = instance
 	_scene_path = str(validated.get("result", ""))
+	var inherited_raw: Variant = meta_dict.get("inherited_base_path", "")
+	if typeof(inherited_raw) == TYPE_STRING:
+		_inherited_base_path = str(inherited_raw)
+	else:
+		_inherited_base_path = ""
 	_scene_disk_hash = _file_hash(_scene_path)
 	_dirty = bool(meta_dict.get("dirty", true))
 	print("gdmcp daemon: restored recovery for ", _scene_path)
@@ -625,6 +644,83 @@ func _handle_get_scene_tree(params: Dictionary) -> Dictionary:
 		"scene_path": _scene_path,
 		"dirty": _dirty,
 		"root": tree,
+	})
+
+
+func _handle_get_class_info(params: Dictionary) -> Dictionary:
+	var class_raw: Variant = params.get("class_name", null)
+	if typeof(class_raw) != TYPE_STRING or str(class_raw).is_empty() or str(class_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "class_name must be a non-empty string")
+	var class_text: String = str(class_raw)
+	if not ClassDB.class_exists(class_text):
+		return _fail("not_found", "Unknown Godot class: " + class_text, "Use a built-in ClassDB class name like Node2D or Sprite2D.")
+	var instantiable: bool = ClassDB.can_instantiate(class_text)
+	var is_node_class: bool = class_text == "Node" or ClassDB.is_parent_class(class_text, "Node")
+	var is_resource_class: bool = class_text == "Resource" or ClassDB.is_parent_class(class_text, "Resource")
+	var default_object: Object = null
+	if instantiable and (is_node_class or is_resource_class):
+		var created: Variant = ClassDB.instantiate(class_text)
+		if created is Object:
+			default_object = created as Object
+	var properties: Array = []
+	for prop in ClassDB.class_get_property_list(class_text):
+		var prop_name: String = str(prop.get("name", ""))
+		if prop_name.is_empty() or INTERNAL_PROPERTIES.has(prop_name) or prop_name.begins_with("_"):
+			continue
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_CATEGORY) != 0 or (usage & PROPERTY_USAGE_GROUP) != 0 or (usage & PROPERTY_USAGE_SUBGROUP) != 0:
+			continue
+		var entry: Dictionary = {
+			"name": prop_name,
+			"type": type_string(int(prop.get("type", TYPE_NIL))),
+			"hint_string": str(prop.get("hint_string", "")),
+			"usage": usage,
+			"default": null,
+		}
+		if default_object != null:
+			entry["default"] = _serialize_value(default_object.get(prop_name))
+		properties.append(entry)
+	if default_object != null and default_object is Node:
+		var default_node: Node = default_object as Node
+		default_node.free()
+	var parent_raw: Variant = ClassDB.get_parent_class(class_text)
+	var parent_name: Variant = null
+	if typeof(parent_raw) == TYPE_STRING_NAME:
+		var parent_text: String = str(parent_raw)
+		if not parent_text.is_empty():
+			parent_name = parent_text
+	elif typeof(parent_raw) == TYPE_STRING and not str(parent_raw).is_empty():
+		parent_name = str(parent_raw)
+	return _ok({
+		"class_name": class_text,
+		"parent": parent_name,
+		"instantiable": instantiable,
+		"is_node": is_node_class,
+		"is_resource": is_resource_class,
+		"properties": properties,
+	})
+
+
+func _handle_get_resource(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Resource not found: " + path, "Check the path and try again.")
+	var loaded: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as Resource
+	if loaded == null:
+		return _fail("godot_error", "Failed to load resource: " + path)
+	var prop_filter: Array[String] = []
+	var props_raw: Variant = params.get("properties", null)
+	if typeof(props_raw) == TYPE_ARRAY:
+		for item in props_raw:
+			if typeof(item) == TYPE_STRING and not str(item).is_empty():
+				prop_filter.append(str(item))
+	return _ok({
+		"path": path,
+		"resource_type": loaded.get_class(),
+		"properties": _object_properties(loaded, 0, prop_filter),
 	})
 
 
@@ -1472,6 +1568,7 @@ func _open_scene_path(path: String) -> Dictionary:
 	_clear_scene()
 	_root = instance
 	_scene_path = path
+	_inherited_base_path = _detect_inherited_base(path)
 	_scene_disk_hash = _file_hash(path)
 	_dirty = false
 	_write_recovery()
@@ -1814,6 +1911,131 @@ func _handle_reparent_node(params: Dictionary) -> Dictionary:
 	return _ok({"old_path": old_path, "node_path": _node_path(node), "parent": _node_path(new_parent), "dirty": _dirty})
 
 
+func _handle_instantiate_scene(params: Dictionary) -> Dictionary:
+	var check: Dictionary = _require_scene()
+	if not check.get("ok", false):
+		return check
+	var validated: Dictionary = _validate_res_path(params.get("scene_path", null), SCENE_EXTENSIONS, "scene")
+	if not validated.get("ok", false):
+		return validated
+	var scene_path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(scene_path):
+		return _fail("not_found", "Scene not found: " + scene_path, "Check the scene path and try again.")
+	var parent_lookup: Dictionary = _lookup_node(params.get("parent", "."))
+	if not parent_lookup.get("ok", false):
+		return parent_lookup
+	var parent_info: Dictionary = parent_lookup.get("result", {})
+	var parent: Node = parent_info.get("node", null) as Node
+	var parent_path: String = str(parent_info.get("path", "."))
+	var packed: PackedScene = ResourceLoader.load(scene_path) as PackedScene
+	if packed == null:
+		return _fail("godot_error", "Failed to load scene: " + scene_path)
+	var instance: Node = packed.instantiate()
+	if instance == null:
+		return _fail("godot_error", "Failed to instantiate scene: " + scene_path)
+	var name_raw: Variant = params.get("name", null)
+	var target_name: String = ""
+	if name_raw == null:
+		var base_name: String = str(instance.name)
+		target_name = base_name
+		var suffix: int = 2
+		while parent.get_node_or_null(NodePath(target_name)) != null:
+			target_name = base_name + str(suffix)
+			suffix += 1
+	else:
+		var name_result: Dictionary = _validate_node_name(name_raw)
+		if not name_result.get("ok", false):
+			instance.free()
+			return name_result
+		target_name = str(name_result.get("result", ""))
+		if parent.get_node_or_null(NodePath(target_name)) != null:
+			instance.free()
+			return _fail("invalid_argument", "Node already exists: " + target_name, "Choose a different node name.")
+	instance.name = target_name
+	parent.add_child(instance)
+	instance.owner = _root
+	_ensure_owner_recursive(instance, instance)
+	var props_raw: Variant = params.get("properties", {})
+	if props_raw != null:
+		if typeof(props_raw) != TYPE_DICTIONARY:
+			parent.remove_child(instance)
+			instance.free()
+			return _fail("invalid_argument", "properties must be an object")
+		var applied: Dictionary = _apply_properties(instance, props_raw, true)
+		if not applied.get("ok", false):
+			parent.remove_child(instance)
+			instance.free()
+			return applied
+	_dirty = true
+	_write_recovery()
+	return _ok({
+		"scene_path": scene_path,
+		"node_path": _node_path(instance),
+		"name": target_name,
+		"parent": parent_path,
+		"dirty": _dirty,
+	})
+
+
+func _handle_create_inherited_scene(params: Dictionary) -> Dictionary:
+	var guard: Dictionary = _dirty_guard(params)
+	if not guard.get("ok", false):
+		return guard
+	var tscn_only: Array[String] = ["tscn"]
+	var validated: Dictionary = _validate_res_path(params.get("path", null), tscn_only, "scene")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	var overwrite_raw: Variant = params.get("overwrite", false)
+	if typeof(overwrite_raw) != TYPE_BOOL:
+		return _fail("invalid_argument", "overwrite must be a boolean")
+	var overwrite: bool = bool(overwrite_raw)
+	if FileAccess.file_exists(path) and not overwrite:
+		return _fail("invalid_argument", "Scene already exists: " + path, "Use open_scene or pass overwrite=true.")
+	var base_validated: Dictionary = _validate_res_path(params.get("base_path", null), SCENE_EXTENSIONS, "base scene")
+	if not base_validated.get("ok", false):
+		return base_validated
+	var base_path: String = str(base_validated.get("result", ""))
+	if not FileAccess.file_exists(base_path):
+		return _fail("not_found", "Base scene not found: " + base_path)
+	if base_path == path:
+		return _fail("invalid_argument", "Inherited scene path must differ from base scene path")
+	var base_resource: Resource = ResourceLoader.load(base_path) as Resource
+	if base_resource == null or not (base_resource is PackedScene):
+		return _fail("godot_error", "Failed to load base scene: " + base_path)
+	var base_packed: PackedScene = base_resource
+	var base_instance: Node = base_packed.instantiate()
+	if base_instance == null:
+		return _fail("godot_error", "Failed to instantiate base scene: " + base_path)
+	var default_root_name: String = str(base_instance.name)
+	base_instance.free()
+	var root_name_raw: Variant = params.get("root_name", null)
+	var root_name: String = default_root_name
+	if root_name_raw != null:
+		var name_result: Dictionary = _validate_node_name(root_name_raw)
+		if not name_result.get("ok", false):
+			return name_result
+		root_name = str(name_result.get("result", ""))
+	_ensure_directory_for_res_path(path)
+	var absolute: String = ProjectSettings.globalize_path(path)
+	var file: FileAccess = FileAccess.open(absolute, FileAccess.WRITE)
+	if file == null:
+		return _fail("godot_error", "Failed to write inherited scene: " + error_string(FileAccess.get_open_error()))
+	file.store_string("[gd_scene load_steps=2 format=3]\n\n[ext_resource type=\"PackedScene\" path=\"%s\" id=\"1_base\"]\n\n[node name=\"%s\" instance=ExtResource(\"1_base\")]\n" % [base_path, root_name])
+	file.close()
+	var opened: Dictionary = _open_scene_path(path)
+	if not opened.get("ok", false):
+		DirAccess.remove_absolute(absolute)
+		return opened
+	return _ok({
+		"scene_path": path,
+		"base_path": base_path,
+		"root_name": root_name,
+		"saved": true,
+		"dirty": _dirty,
+	})
+
+
 func _handle_add_node_group(params: Dictionary) -> Dictionary:
 	var lookup: Dictionary = _lookup_node(params.get("node_path", null))
 	if not lookup.get("ok", false):
@@ -1947,6 +2169,211 @@ func _handle_invalidate_script(params: Dictionary) -> Dictionary:
 	return _ok({"path": path, "invalidated": loaded != null})
 
 
+func _extract_quoted_attr(line: String, attr: String) -> String:
+	var key: String = attr + "=\""
+	var start: int = line.find(key)
+	if start < 0:
+		return ""
+	start += key.length()
+	var end: int = line.find("\"", start)
+	if end < 0:
+		return ""
+	return line.substr(start, end - start)
+
+
+func _detect_inherited_base(path: String) -> String:
+	if not path.to_lower().ends_with(".tscn") or not FileAccess.file_exists(path):
+		return ""
+	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return ""
+	var text: String = file.get_as_text()
+	file.close()
+	var ext_paths: Dictionary = {}
+	var root_instance_id: String = ""
+	for raw_line in text.split("\n"):
+		var line: String = raw_line.strip_edges()
+		if line.begins_with("[ext_resource ") and line.contains("type=\"PackedScene\""):
+			var ext_path: String = _extract_quoted_attr(line, "path")
+			var ext_id: String = _extract_quoted_attr(line, "id")
+			if not ext_path.is_empty() and not ext_id.is_empty():
+				ext_paths[ext_id] = ext_path
+		elif line.begins_with("[node ") and root_instance_id.is_empty():
+			var marker: String = "instance=ExtResource(\""
+			var start: int = line.find(marker)
+			if start >= 0:
+				start += marker.length()
+				var end: int = line.find("\"", start)
+				if end > start:
+					root_instance_id = line.substr(start, end - start)
+	if root_instance_id.is_empty():
+		return ""
+	return str(ext_paths.get(root_instance_id, ""))
+
+
+func _relative_tree_path(node: Node, scene_root: Node) -> String:
+	var parts: Array[String] = []
+	var current: Node = node
+	while current != null and current != scene_root:
+		parts.push_front(str(current.name))
+		current = current.get_parent()
+	if current != scene_root:
+		return ""
+	return "." if parts.is_empty() else "/".join(parts)
+
+
+func _collect_node_map(node: Node, scene_root: Node, mapping: Dictionary) -> void:
+	mapping[_relative_tree_path(node, scene_root)] = node
+	for child in node.get_children():
+		var child_node: Node = child
+		_collect_node_map(child_node, scene_root, mapping)
+
+
+func _ensure_ext_resource(path: String, type_name: String, ext_resources: Dictionary) -> String:
+	if ext_resources.has(path):
+		var existing: Dictionary = ext_resources[path]
+		return str(existing.get("id", ""))
+	var id: String = "1_base" if ext_resources.is_empty() else "%d_ext" % (ext_resources.size() + 1)
+	ext_resources[path] = {"id": id, "type": type_name}
+	return id
+
+
+func _format_tscn_value(value: Variant, ext_resources: Dictionary) -> String:
+	if value == null:
+		return "null"
+	if value is Resource:
+		var resource: Resource = value as Resource
+		if resource.resource_path.is_empty():
+			return "null"
+		var type_name: String = resource.get_class()
+		if resource is Script:
+			type_name = "Script"
+		elif resource is PackedScene:
+			type_name = "PackedScene"
+		elif resource is Texture2D:
+			type_name = "Texture2D"
+		elif resource is AudioStream:
+			type_name = "AudioStream"
+		var id: String = _ensure_ext_resource(resource.resource_path, type_name, ext_resources)
+		return "ExtResource(\"%s\")" % id
+	return var_to_str(value)
+
+
+func _emit_property_lines(node: Node, base_node: Node, ext_resources: Dictionary) -> Array[String]:
+	var lines: Array[String] = []
+	var current_script: Script = node.get_script() as Script
+	var base_script: Script = null
+	if base_node != null:
+		base_script = base_node.get_script() as Script
+	if current_script != base_script:
+		if current_script == null:
+			lines.append("script = null")
+		elif not current_script.resource_path.is_empty():
+			var script_id: String = _ensure_ext_resource(current_script.resource_path, "Script", ext_resources)
+			lines.append("script = ExtResource(\"%s\")" % script_id)
+	for prop in node.get_property_list():
+		var prop_name: String = str(prop.get("name", ""))
+		if prop_name.is_empty() or INTERNAL_PROPERTIES.has(prop_name) or prop_name.begins_with("_"):
+			continue
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_CATEGORY) != 0 or (usage & PROPERTY_USAGE_GROUP) != 0 or (usage & PROPERTY_USAGE_SUBGROUP) != 0:
+			continue
+		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 and (usage & PROPERTY_USAGE_STORAGE) == 0:
+			continue
+		var current_value: Variant = node.get(prop_name)
+		if base_node != null:
+			var base_value: Variant = base_node.get(prop_name)
+			if current_value == base_value:
+				continue
+		lines.append("%s = %s" % [prop_name, _format_tscn_value(current_value, ext_resources)])
+	return lines
+
+
+func _node_parent_path(path: String) -> String:
+	var index: int = path.rfind("/")
+	if index < 0:
+		return "."
+	return path.substr(0, index)
+
+
+func _append_inherited_nodes(node: Node, base_map: Dictionary, ext_resources: Dictionary, body_nodes: Array[String]) -> void:
+	for child in node.get_children():
+		var child_node: Node = child
+		var path: String = _relative_tree_path(child_node, _root)
+		var parent_path: String = _node_parent_path(path)
+		if base_map.has(path):
+			var base_node: Node = base_map[path] as Node
+			var prop_lines: Array[String] = _emit_property_lines(child_node, base_node, ext_resources)
+			if not prop_lines.is_empty():
+				var block: String = "[node name=\"%s\" parent=\"%s\"]" % [str(child_node.name), parent_path]
+				for line in prop_lines:
+					block += "\n" + line
+				body_nodes.append(block)
+		else:
+			var inst_path: String = child_node.scene_file_path
+			var block: String = ""
+			if not inst_path.is_empty() and inst_path != _scene_path:
+				var inst_id: String = _ensure_ext_resource(inst_path, "PackedScene", ext_resources)
+				block = "[node name=\"%s\" parent=\"%s\" instance=ExtResource(\"%s\")]" % [str(child_node.name), parent_path, inst_id]
+			else:
+				block = "[node name=\"%s\" type=\"%s\" parent=\"%s\"]" % [str(child_node.name), child_node.get_class(), parent_path]
+			var prop_lines: Array[String] = _emit_property_lines(child_node, null, ext_resources)
+			for line in prop_lines:
+				block += "\n" + line
+			body_nodes.append(block)
+		_append_inherited_nodes(child_node, base_map, ext_resources, body_nodes)
+
+
+func _save_inherited_scene() -> Dictionary:
+	if _inherited_base_path.is_empty() or not FileAccess.file_exists(_inherited_base_path):
+		return _fail("invalid_argument", "Inherited base scene not found: " + _inherited_base_path)
+	var base_resource: Resource = ResourceLoader.load(_inherited_base_path, "", ResourceLoader.CACHE_MODE_IGNORE) as Resource
+	if base_resource == null or not (base_resource is PackedScene):
+		return _fail("godot_error", "Failed to load inherited base scene: " + _inherited_base_path)
+	var base_packed: PackedScene = base_resource
+	var base_instance: Node = base_packed.instantiate()
+	if base_instance == null:
+		return _fail("godot_error", "Failed to instantiate inherited base scene: " + _inherited_base_path)
+	var base_map: Dictionary = {}
+	var current_map: Dictionary = {}
+	_collect_node_map(base_instance, base_instance, base_map)
+	_collect_node_map(_root, _root, current_map)
+	for path in base_map.keys():
+		if str(path) != "." and not current_map.has(path):
+			base_instance.free()
+			return _fail("invalid_argument", "Cannot save inherited scene after removing base node: " + str(path), "Edit the base scene instead or recreate the scene without inheritance.")
+	var ext_resources: Dictionary = {}
+	var base_id: String = _ensure_ext_resource(_inherited_base_path, "PackedScene", ext_resources)
+	var body_nodes: Array[String] = []
+	var root_lines: Array[String] = _emit_property_lines(_root, base_instance, ext_resources)
+	var root_block: String = "[node name=\"%s\" instance=ExtResource(\"%s\")]" % [str(_root.name), base_id]
+	for line in root_lines:
+		root_block += "\n" + line
+	body_nodes.append(root_block)
+	_append_inherited_nodes(_root, base_map, ext_resources, body_nodes)
+	var ext_lines: Array[String] = []
+	for path in ext_resources.keys():
+		var info: Dictionary = ext_resources[path]
+		ext_lines.append("[ext_resource type=\"%s\" path=\"%s\" id=\"%s\"]" % [
+			str(info.get("type", "Resource")),
+			str(path).replace("\"", "\\\""),
+			str(info.get("id", "")),
+		])
+	var text: String = "[gd_scene format=3]\n\n" + "\n".join(ext_lines) + "\n\n" + "\n\n".join(body_nodes) + "\n"
+	base_instance.free()
+	_ensure_directory_for_res_path(_scene_path)
+	var absolute: String = ProjectSettings.globalize_path(_scene_path)
+	var file: FileAccess = FileAccess.open(absolute, FileAccess.WRITE)
+	if file == null:
+		return _fail("godot_error", "Failed to write inherited scene: " + error_string(FileAccess.get_open_error()))
+	file.store_string(text)
+	file.close()
+	_scene_disk_hash = _file_hash(_scene_path)
+	_dirty = false
+	_write_recovery()
+	return _ok({"scene_path": _scene_path, "saved": true})
+
+
 func _save_current(overwrite: bool = false) -> Dictionary:
 	if _root == null:
 		return _fail("invalid_argument", "No scene is open", "Call create_scene or open_scene first.")
@@ -1959,6 +2386,8 @@ func _save_current(overwrite: bool = false) -> Dictionary:
 		var current_hash: String = _file_hash(_scene_path)
 		if current_hash != _scene_disk_hash:
 			return _fail("invalid_argument", "Scene file changed on disk since it was loaded", "Call reload_scene with discard=true or pass overwrite=true to replace external changes.")
+	if not _inherited_base_path.is_empty() and _scene_path.to_lower().ends_with(".tscn"):
+		return _save_inherited_scene()
 	_ensure_owner_recursive(_root, _root)
 	var packed: PackedScene = PackedScene.new()
 	var pack_error: int = packed.pack(_root)

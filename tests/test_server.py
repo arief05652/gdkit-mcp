@@ -61,8 +61,17 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "run_project",
         "run_scene",
         "run_script",
+        "run_tests",
+        "import_project",
+        "export_project",
         "send_input",
         "take_screenshot",
+        "get_game_tree",
+        "get_node_info",
+        "get_ui_elements",
+        "get_game_state",
+        "eval_game",
+        "wait_for_condition",
         "stop_project",
         "get_debug_output",
         "wait_for_output",
@@ -85,6 +94,10 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "get_uid",
         "update_project_uids",
         "get_scene_tree",
+        "get_class_info",
+        "get_resource",
+        "instantiate_scene",
+        "create_inherited_scene",
         "create_scene",
         "open_scene",
         "reload_scene",
@@ -177,7 +190,7 @@ async def test_server_annotations_schemas_version_and_progress(
     assert "timeout arguments are in seconds" in server.instructions
 
     tools = await server.list_tools()
-    assert len(tools) == 52
+    assert len(tools) == 65
     wait_tool = next(tool for tool in tools if tool.name == "wait_for_output")
     wait_props = wait_tool.inputSchema.get("properties")
     assert isinstance(wait_props, dict)
@@ -436,6 +449,37 @@ class ContractBackend(FakeBackend):
             return {"autoloads": [], "count": 0}
         if method == "get_uid":
             return {"path": values["path"], "uid": "uid://contract"}
+        if method == "get_class_info":
+            return {
+                "class_name": values["class_name"],
+                "parent": "Node",
+                "instantiable": True,
+                "is_node": True,
+                "is_resource": False,
+                "properties": [],
+            }
+        if method == "get_resource":
+            return {
+                "path": values["path"],
+                "resource_type": "RectangleShape2D",
+                "properties": {"size": {"type": "Vector2", "value": [4.0, 6.0]}},
+            }
+        if method == "instantiate_scene":
+            return {
+                "scene_path": values["scene_path"],
+                "node_path": "Child",
+                "name": "Child",
+                "parent": values["parent"],
+                "dirty": True,
+            }
+        if method == "create_inherited_scene":
+            return {
+                "scene_path": values["path"],
+                "base_path": values["base_path"],
+                "root_name": "Root",
+                "saved": True,
+                "dirty": False,
+            }
         return {"method": method}
 
 
@@ -452,6 +496,7 @@ async def test_all_tools_contract_through_client_session(
         '[gd_scene format=3]\n[node name="Root" type="Node"]\n'
     )
     (project / "existing.tres").write_text("[gd_resource]")
+    (project / "export_presets.cfg").write_text('[preset.0]\nname="Linux"\n')
 
     async def detect(binary: str, *, timeout: float) -> GodotVersion:
         del timeout
@@ -463,6 +508,10 @@ async def test_all_tools_contract_through_client_session(
     monkeypatch.setattr("gdmcp.runner.detect_godot_version", detect)
     monkeypatch.setattr("gdmcp.uid.resolve_godot_binary", lambda configured: "/fake/godot")
     monkeypatch.setattr("gdmcp.uid.detect_godot_version", detect)
+    monkeypatch.setattr("gdmcp.testing.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.testing.detect_godot_version", detect)
+    monkeypatch.setattr("gdmcp.project_ops.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.project_ops.detect_godot_version", detect)
     manager = ContractManager()
     monkeypatch.setattr("gdmcp.runner.ProcessManager", lambda **kwargs: manager)
 
@@ -472,17 +521,60 @@ async def test_all_tools_contract_through_client_session(
 
     monkeypatch.setattr("gdmcp.runner.run_command", fake_run_command)
     monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
+    monkeypatch.setattr("gdmcp.testing.run_command", fake_run_command)
+    monkeypatch.setattr("gdmcp.project_ops.run_command", fake_run_command)
 
     async def fake_bridge_request(
         self: object,
         root: Path,
         method: str,
         params: JsonObject,
+        *,
+        timeout: float | None = None,
     ) -> JsonObject:
-        del self, root
+        del self, root, timeout
         if method == "input":
             events = params.get("events")
             return {"sent": len(events) if isinstance(events, list) else 0}
+        if method == "get_scene_tree":
+            return {
+                "scene_path": "res://main.tscn",
+                "root": {"name": "Main", "type": "Node", "path": ".", "children": []},
+            }
+        if method == "get_node_info":
+            return {
+                "path": params.get("node_path", "."),
+                "name": "Main",
+                "type": "Node",
+                "script": None,
+                "groups": [],
+                "properties": {},
+                "child_count": 0,
+            }
+        if method == "get_ui_elements":
+            return {"elements": [], "count": 0, "truncated": False}
+        if method == "get_state":
+            return {
+                "scene_path": "res://main.tscn",
+                "pid": 123,
+                "headless": True,
+                "fps": 60.0,
+                "frames_drawn": 1,
+                "process_frames": 1,
+                "physics_frames": 1,
+                "time_scale": 1.0,
+                "paused": False,
+                "window_size": [320, 180],
+                "root_child_count": 1,
+                "engine_version": "4.8.stable",
+            }
+        if method == "eval":
+            return {
+                "expression": params.get("expression", ""),
+                "node_path": params.get("node_path", "."),
+                "value": True,
+                "truthy": True,
+            }
         return {"path": params.get("path", ""), "width": 320, "height": 180, "bytes": 123}
 
     monkeypatch.setattr("gdmcp.runner.ProcessService._bridge_request", fake_bridge_request)
@@ -540,9 +632,18 @@ async def test_all_tools_contract_through_client_session(
         game.buffer.append(StreamName.STDOUT, "READY\n")
         await call("get_debug_output")
         await call("wait_for_output", {"pattern": "READY", "timeout": 1.0})
+        await call("get_game_tree")
+        await call("get_node_info", {"node_path": "."})
+        await call("get_ui_elements")
+        await call("get_game_state")
+        await call("eval_game", {"expression": "name"})
+        await call("wait_for_condition", {"expression": "true", "timeout": 1.0})
         await call("stop_project", {"target": "all"})
         await call("run_headless_check")
         await call("run_script", {"script_path": "player.gd", "args": ["foo"]})
+        await call("run_tests", {"path": "."})
+        await call("import_project")
+        await call("export_project", {"preset": "Linux", "output_path": "build/game.x86_64"})
 
         await call("get_uid", {"path": "player.gd"})
         await call("update_project_uids", {"dry_run": True})
@@ -552,6 +653,16 @@ async def test_all_tools_contract_through_client_session(
         await call(
             "get_scene_tree",
             {"node_path": ".", "properties": ["name", "position"]},
+        )
+        await call("get_class_info", {"class_name": "Node2D"})
+        await call("get_resource", {"path": "existing.tres"})
+        await call(
+            "instantiate_scene",
+            {"scene_path": "scene.tscn", "parent": "."},
+        )
+        await call(
+            "create_inherited_scene",
+            {"path": "inherited.tscn", "base_path": "scene.tscn"},
         )
         await call("add_node", {"nodes": [{"name": "Player", "type": "Node"}]})
         await call(

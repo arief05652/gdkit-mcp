@@ -22,12 +22,15 @@ from .godot import detect_godot_version, resolve_godot_binary
 from .json_types import JsonObject
 from .progress import ProgressCallback
 from .project import ProjectService, resolve_root
+from .project_ops import ProjectOpsService
 from .project_settings import ProjectSettingsService
 from .results import (
     AddNodeGroupResult,
     AddNodeResult,
     AttachScriptResult,
+    ClassInfoResult,
     ConnectSignalResult,
+    CreateInheritedSceneResult,
     CreateResourceResult,
     CreateSceneResult,
     DebugOutputResult,
@@ -37,10 +40,17 @@ from .results import (
     DuplicateNodeResult,
     EditFileResult,
     EditResourceResult,
+    EvalGameResult,
+    ExportProjectResult,
+    GameNodeInfoResult,
+    GameStateResult,
+    GameTreeResult,
     GetInputActionResult,
     GetUidResult,
     GodotStatusResult,
     HeadlessCheckResult,
+    ImportProjectResult,
+    InstantiateSceneResult,
     ListAutoloadsResult,
     ListProjectsResult,
     ListResourcesResult,
@@ -57,7 +67,9 @@ from .results import (
     RemoveNodeResult,
     RenameNodeResult,
     ReparentNodeResult,
+    ResourceInfoResult,
     RunScriptResult,
+    RunTestsResult,
     SaveSceneAsResult,
     SaveSceneResult,
     SceneTreeResult,
@@ -70,13 +82,16 @@ from .results import (
     SetNodePropertyResult,
     SetProjectSettingResult,
     StopProjectResult,
+    UiElementsResult,
     UpdateUidsResult,
     VersionResult,
+    WaitForConditionResult,
     WaitForOutputResult,
     WriteFileResult,
 )
 from .runner import ProcessService
 from .scene import SceneService
+from .testing import SuiteRunner
 from .uid import UidService
 
 TimeoutParam = Annotated[
@@ -294,6 +309,8 @@ def create_server(
         on_file_deleted=notify_file_deleted,
     )
     process_service = ProcessService(resolved_settings)
+    project_ops_service = ProjectOpsService(resolved_settings)
+    test_service = SuiteRunner(resolved_settings)
     uid_service = UidService(resolved_settings, daemon_manager)
 
     @asynccontextmanager
@@ -316,8 +333,11 @@ def create_server(
             "Godot 4 GDScript project server. Scene edits happen in a persistent "
             "in-memory working copy; call save_scene or save_scene_as to persist. "
             "Verify gameplay and UI changes with automated checks instead of asking "
-            "the user to play the game. For gameplay logic, add or run a headless "
-            "test script with run_script or run_headless_check. For visual checks, "
+            "the user to play the game. Inspect live game state with get_game_tree, "
+            "get_node_info, get_ui_elements, get_game_state, eval_game, and "
+            "wait_for_condition. For gameplay logic, write suites under tests/ and run "
+            "them with run_tests (or use run_script/run_headless_check). Inspect classes "
+            "and resources with get_class_info and get_resource. For visual checks, "
             "run non-headless, drive input with send_input, inspect with "
             "take_screenshot, and always stop the process with stop_project. Before "
             "starting a non-headless process, tell the user that a game window will "
@@ -684,6 +704,186 @@ def create_server(
                     max_bytes=max_bytes,
                     process=process,
                     progress=_progress_reporter(ctx),
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_game_tree",
+        description=(
+            "Inspect the running game's live scene tree and properties through the game "
+            "bridge. Use this instead of the working-copy get_scene_tree for runtime state."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def get_game_tree(
+        project_path: str | None = None,
+        include_properties: bool = True,
+        node_path: str | None = None,
+        properties: list[str] | None = None,
+        max_depth: int = 32,
+    ) -> GameTreeResult:
+        try:
+            return cast(
+                GameTreeResult,
+                await process_service.get_game_tree(
+                    project_path,
+                    include_properties=include_properties,
+                    node_path=node_path,
+                    properties=properties,
+                    max_depth=max_depth,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_node_info",
+        description="Inspect one live game node: type, script, groups, properties, and child count.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def get_node_info(
+        node_path: str = ".",
+        project_path: str | None = None,
+        properties: list[str] | None = None,
+    ) -> GameNodeInfoResult:
+        try:
+            return cast(
+                GameNodeInfoResult,
+                await process_service.get_node_info(
+                    node_path,
+                    project_path,
+                    properties=properties,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_ui_elements",
+        description=(
+            "List live Control nodes in the running game with text, visibility, disabled "
+            "state, and global rect for UI verification."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def get_ui_elements(
+        project_path: str | None = None,
+        visible_only: bool = False,
+        max_results: int = 500,
+    ) -> UiElementsResult:
+        try:
+            return cast(
+                UiElementsResult,
+                await process_service.get_ui_elements(
+                    project_path,
+                    visible_only=visible_only,
+                    max_results=max_results,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_game_state",
+        description=(
+            "Read live game state: scene path, pid, fps, frame counts, time scale, paused, "
+            "window size, and engine version."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def get_game_state(project_path: str | None = None) -> GameStateResult:
+        try:
+            return cast(
+                GameStateResult,
+                await process_service.get_game_state(project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="eval_game",
+        description=(
+            "Evaluate a read-only GDScript expression against a live game node, for example "
+            "get_node(\"Dragon\").animation or state. Assignments, IO, and mutating methods "
+            "are blocked."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def eval_game(
+        expression: str,
+        project_path: str | None = None,
+        node_path: str = ".",
+        args: list[object] | None = None,
+    ) -> EvalGameResult:
+        try:
+            return cast(
+                EvalGameResult,
+                await process_service.eval_game(
+                    expression,
+                    project_path,
+                    node_path=node_path,
+                    args=args,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="wait_for_condition",
+        description=(
+            "Poll a read-only GDScript expression against a live game node until it is truthy "
+            "or timeout expires. Timeout and interval are in seconds."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+            open_world=True,
+        ),
+    )
+    async def wait_for_condition(
+        expression: str,
+        project_path: str | None = None,
+        node_path: str = ".",
+        timeout: TimeoutParam = None,
+        interval: float = 0.1,
+    ) -> WaitForConditionResult:
+        try:
+            return cast(
+                WaitForConditionResult,
+                await process_service.wait_for_condition(
+                    expression,
+                    project_path,
+                    node_path=node_path,
+                    timeout=timeout,
+                    interval=interval,
                 ),
             )
         except GdmcpError as exc:
@@ -1150,6 +1350,100 @@ def create_server(
             raise _tool_error(exc) from exc
 
     @server.tool(
+        name="run_tests",
+        description=(
+            "Discover and run GDScript test suites under a project directory. Suite scripts "
+            "extend res://.godot/gdmcp/test_suite.gd and define test_* methods, with optional "
+            "setup, teardown, setup_suite, and teardown_suite methods. Timeout is in seconds "
+            "and covers the whole run."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+            open_world=True,
+        ),
+    )
+    async def run_tests(
+        project_path: str | None = None,
+        path: str = "tests",
+        filter: str | None = None,
+        timeout: TimeoutParam = None,
+    ) -> RunTestsResult:
+        try:
+            return cast(
+                RunTestsResult,
+                await test_service.run_tests(
+                    project_path,
+                    path=path,
+                    filter=filter,
+                    timeout=timeout,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="import_project",
+        description=(
+            "Reimport project assets with headless Godot (--import). Timeout is in seconds."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def import_project(
+        project_path: str | None = None,
+        timeout: TimeoutParam = None,
+    ) -> ImportProjectResult:
+        try:
+            return cast(
+                ImportProjectResult,
+                await project_ops_service.import_project(
+                    project_path,
+                    timeout=timeout,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="export_project",
+        description=(
+            "Export the project with a named preset from export_presets.cfg to an output "
+            "path inside the project. Uses --export-release by default; set debug=true for "
+            "--export-debug. Timeout is in seconds."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def export_project(
+        preset: str,
+        output_path: str,
+        project_path: str | None = None,
+        debug: bool = False,
+        timeout: TimeoutParam = None,
+    ) -> ExportProjectResult:
+        try:
+            return cast(
+                ExportProjectResult,
+                await project_ops_service.export_project(
+                    preset,
+                    output_path,
+                    project_path,
+                    debug=debug,
+                    timeout=timeout,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
         name="get_uid",
         description="Return the Godot 4.4+ resource UID for a project file.",
         annotations=_annotations(
@@ -1218,6 +1512,127 @@ def create_server(
                     include_properties=include_properties,
                     node_path=node_path,
                     properties=properties,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_class_info",
+        description=(
+            "Return ClassDB metadata for a built-in Godot class: parent, instantiable flags, "
+            "and properties with type, hint_string, usage, and default value."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def get_class_info(
+        class_name: str,
+        project_path: str | None = None,
+    ) -> ClassInfoResult:
+        try:
+            return cast(
+                ClassInfoResult,
+                await service.get_class_info(class_name, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="get_resource",
+        description=(
+            "Load a resource file through Godot and return its type and serialized properties. "
+            "Pass properties to filter the returned property names."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def get_resource(
+        path: str,
+        project_path: str | None = None,
+        properties: list[str] | None = None,
+    ) -> ResourceInfoResult:
+        try:
+            return cast(
+                ResourceInfoResult,
+                await service.get_resource(
+                    path,
+                    project_path,
+                    properties=properties,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="instantiate_scene",
+        description=(
+            "Add an instance of another scene as a child of a node in the working-copy scene. "
+            "Optional properties are applied to the instance root."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def instantiate_scene(
+        scene_path: str,
+        project_path: str | None = None,
+        parent: str = ".",
+        name: str | None = None,
+        properties: dict[str, object] | None = None,
+    ) -> InstantiateSceneResult:
+        try:
+            return cast(
+                InstantiateSceneResult,
+                await service.instantiate_scene(
+                    scene_path,
+                    project_path,
+                    parent=parent,
+                    name=name,
+                    properties=properties,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_inherited_scene",
+        description=(
+            "Create a new .tscn inherited from an existing scene and open it as the working copy. "
+            "Requires discard=true if the current scene has unsaved changes."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def create_inherited_scene(
+        path: str,
+        base_path: str,
+        project_path: str | None = None,
+        root_name: str | None = None,
+        overwrite: bool = False,
+        discard: bool = False,
+    ) -> CreateInheritedSceneResult:
+        try:
+            return cast(
+                CreateInheritedSceneResult,
+                await service.create_inherited_scene(
+                    path,
+                    base_path,
+                    project_path,
+                    root_name=root_name,
+                    overwrite=overwrite,
+                    discard=discard,
                 ),
             )
         except GdmcpError as exc:

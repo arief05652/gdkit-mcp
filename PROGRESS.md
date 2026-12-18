@@ -116,6 +116,26 @@ Legenda: `[x]` selesai, `[ ]` belum, `[~]` dikerjakan.
 - [x] Ganti busy loop `OS.delay_msec(1)` di `_on_frame` dengan Timer agar daemon idle tidak makan ~2% CPU (poll Timer 10 ms)
 - [x] Validasi `attach_script` (script valid, bisa di-instantiate, kompatibel dengan node) — selesai di Fase 1
 
+## Target berikutnya
+
+Prioritas fitur agar agent bisa membuat dan memverifikasi game 2D/3D tanpa user main manual.
+
+### P0: Wajib ada
+
+- [x] Runtime inspection game lewat game bridge: `get_game_tree`, `get_node_info`, `get_ui_elements`, dan `get_game_state`.
+- [x] `eval_game` read-only untuk membaca state runtime, plus `wait_for_condition` untuk menunggu kondisi game.
+- [x] Test runner terstruktur `run_tests`: discovery suite GDScript, setup/teardown, assert, filter, timeout, dan hasil per test.
+- [x] Introspection class dan resource: `get_class_info` (property, tipe, default, hint) dan `get_resource` (baca resource tanpa parse file mentah).
+- [x] Scene instancing dan inheritance: `instantiate_scene` dan `create_inherited_scene` (save mempertahankan base instance).
+- [x] Import dan export project: `import_project` untuk reimport asset dan `export_project` dengan preset dan output path.
+
+### P1: Menyusul
+
+- [ ] Diagnostics script terstruktur (file, baris, kolom, pesan) setelah tulis/edit.
+- [ ] Helper domain prioritas: material/shader, animation, audio bus, UI/theme.
+- [ ] Batch edit beberapa scene dan undo/rollback lintas operasi.
+- [ ] Scaffolding project baru.
+
 ## Di luar scope
 
 - `resave_resources`

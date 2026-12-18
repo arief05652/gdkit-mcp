@@ -490,6 +490,85 @@ async def test_send_input_and_screenshot_validation(
     assert exc.value.code is ErrorCode.NOT_FOUND
 
 
+async def test_runtime_bridge_tool_validation_and_condition_polling(
+    project: Path, service: ProcessService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for kwargs in (
+        {"include_properties": "yes"},
+        {"max_depth": 0},
+        {"max_depth": 129},
+        {"properties": "name"},
+        {"properties": [""]},
+        {"node_path": ""},
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.get_game_tree(**kwargs)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    for kwargs in (
+        {"visible_only": "yes"},
+        {"max_results": 0},
+        {"max_results": 5001},
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.get_ui_elements(**kwargs)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    for expression in ("", "x\x00y", "a" * 4001):
+        with pytest.raises(GdmcpError) as exc:
+            await service.eval_game(expression)
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    for args in ("not-a-list", [object()]):
+        with pytest.raises(GdmcpError) as exc:
+            await service.eval_game("state", args=args)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    for kwargs in (
+        {"timeout": 0},
+        {"timeout": 1500},
+        {"interval": 0},
+        {"interval": "fast"},
+    ):
+        with pytest.raises(GdmcpError) as exc:
+            await service.wait_for_condition("true", **kwargs)  # type: ignore[arg-type]
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_game_state()
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    responses: list[dict[str, object]] = [
+        {"value": 0, "truthy": False},
+        {"value": 1, "truthy": True},
+    ]
+
+    async def fake_bridge(
+        self: object,
+        root: Path,
+        method: str,
+        params: dict[str, object],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        del self, root, timeout
+        calls.append((method, dict(params)))
+        return responses[min(len(calls) - 1, len(responses) - 1)]
+
+    monkeypatch.setattr("gdmcp.runner.ProcessService._bridge_request", fake_bridge)
+    result = await service.wait_for_condition("state == 1", timeout=1.0, interval=0.01)
+    assert result["matched"] is True
+    assert result["timed_out"] is False
+    assert result["attempts"] == 2
+    assert result["value"] == 1
+    assert calls[0] == (
+        "eval",
+        {"expression": "state == 1", "node_path": ".", "args": []},
+    )
+
+    responses[:] = [{"value": 0, "truthy": False}]
+    timed_out = await service.wait_for_condition("state == 1", timeout=0.05, interval=0.01)
+    assert timed_out["matched"] is False
+    assert timed_out["timed_out"] is True
+    assert timed_out["attempts"] >= 1
+
+
 async def test_bridge_request_input_screenshot_and_error(
     project: Path,
     fake_manager: FakeManager,

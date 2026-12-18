@@ -184,6 +184,16 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			})
 		"input":
 			return _handle_input(params)
+		"get_scene_tree":
+			return _handle_get_scene_tree(params)
+		"get_node_info":
+			return _handle_get_node_info(params)
+		"get_ui_elements":
+			return _handle_get_ui_elements(params)
+		"get_state":
+			return _handle_get_state()
+		"eval":
+			return _handle_eval(params)
 		_:
 			return _fail("invalid_argument", "Unknown method: " + method)
 
@@ -339,3 +349,519 @@ func _capture_to_file(state: Peer, request_id: Variant, path: String) -> void:
 		_send_response(state, {"id": request_id, "ok": false, "error": _error_dict("godot_error", "Failed to save screenshot: " + error_string(err))})
 		return
 	_send_response(state, {"id": request_id, "ok": true, "result": {"path": path, "width": image.get_width(), "height": image.get_height(), "bytes": FileAccess.get_file_as_bytes(path).size()}})
+
+
+const INTERNAL_PROPERTIES: Array[String] = [
+	"name",
+	"owner",
+	"scene_file_path",
+	"multiplayer",
+	"script",
+	"editor_description",
+	"unique_name_in_owner",
+	"resource_local_to_scene",
+	"resource_name",
+	"resource_path",
+	"resource_scene_unique_id",
+]
+
+var _ui_truncated: bool = false
+
+
+func _scene_root_node() -> Node:
+	if current_scene != null:
+		return current_scene
+	if root != null and root.get_child_count() > 0:
+		return root.get_child(0)
+	return null
+
+
+func _validate_bridge_node_path(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return _fail("invalid_argument", "Node path must be a string")
+	var text: String = str(raw)
+	if text.is_empty() or text == ".":
+		return _ok(".")
+	if text.begins_with("/") or text.begins_with("\\") or text.contains("\\"):
+		return _fail("invalid_argument", "Node path must be relative to the scene root: " + text)
+	while text.begins_with("./"):
+		text = text.substr(2)
+	if text.is_empty() or text == ".":
+		return _ok(".")
+	for part in text.split("/"):
+		if part.is_empty() or part == "." or part == "..":
+			return _fail("invalid_argument", "Invalid node path: " + text, "Use a path like Player/Sprite2D relative to the scene root.")
+		if part.contains(String.chr(0)) or part.contains(":") or part.contains("@"):
+			return _fail("invalid_argument", "Invalid node path: " + text)
+	return _ok(text)
+
+
+func _lookup_scene_node(raw: Variant) -> Dictionary:
+	var validated: Dictionary = _validate_bridge_node_path(raw)
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", "."))
+	var scene_root: Node = _scene_root_node()
+	if scene_root == null:
+		return _fail("godot_error", "Game scene is not available")
+	var node: Node = scene_root
+	if path != ".":
+		node = scene_root.get_node_or_null(NodePath(path))
+	if node == null:
+		return _fail("not_found", "Node not found: " + path, "Use get_game_tree to inspect node paths.")
+	return _ok({"node": node, "path": path})
+
+
+func _script_path(node: Node) -> Variant:
+	var script: Script = node.get_script() as Script
+	if script == null or script.resource_path.is_empty():
+		return null
+	return script.resource_path
+
+
+func _node_groups(node: Node) -> Array:
+	var groups: Array = []
+	for group in node.get_groups():
+		var group_name: String = str(group)
+		if not group_name.begins_with("_"):
+			groups.append(group_name)
+	return groups
+
+
+func _has_property(source: Object, prop_name: String) -> bool:
+	for prop in source.get_property_list():
+		if str(prop.get("name", "")) == prop_name:
+			return true
+	return false
+
+
+func _game_node_tree(node: Node, path: String, include_properties: bool, prop_filter: Array[String], depth: int, max_depth: int) -> Dictionary:
+	var data: Dictionary = {
+		"name": str(node.name),
+		"type": node.get_class(),
+		"path": path,
+		"script": _script_path(node),
+		"groups": _node_groups(node),
+		"children": [],
+	}
+	if include_properties:
+		data["properties"] = _object_properties(node, 0, prop_filter)
+	if depth < max_depth:
+		var children: Array = []
+		for child in node.get_children():
+			var child_node: Node = child
+			var child_path: String = str(child_node.name) if path == "." else path + "/" + str(child_node.name)
+			children.append(_game_node_tree(child_node, child_path, include_properties, prop_filter, depth + 1, max_depth))
+		data["children"] = children
+	return data
+
+
+func _object_properties(source: Object, depth: int, prop_filter: Array[String] = []) -> Dictionary:
+	var result: Dictionary = {}
+	for prop in source.get_property_list():
+		var prop_name: String = str(prop.get("name", ""))
+		if prop_name.is_empty() or INTERNAL_PROPERTIES.has(prop_name) or prop_name.begins_with("_"):
+			continue
+		if not prop_filter.is_empty() and not prop_filter.has(prop_name):
+			continue
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_CATEGORY) != 0 or (usage & PROPERTY_USAGE_GROUP) != 0 or (usage & PROPERTY_USAGE_SUBGROUP) != 0:
+			continue
+		var explicitly_requested: bool = not prop_filter.is_empty() and prop_filter.has(prop_name)
+		if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) == 0 and (usage & PROPERTY_USAGE_STORAGE) == 0 and not explicitly_requested:
+			continue
+		result[prop_name] = _serialize_value(source.get(prop_name), depth)
+	return result
+
+
+func _handle_get_scene_tree(params: Dictionary) -> Dictionary:
+	var scene_root: Node = _scene_root_node()
+	if scene_root == null:
+		return _fail("godot_error", "Game scene is not available")
+	var include_properties: bool = true
+	if params.has("include_properties"):
+		if typeof(params.get("include_properties")) != TYPE_BOOL:
+			return _fail("invalid_argument", "include_properties must be a boolean")
+		include_properties = bool(params.get("include_properties"))
+	var start_node: Node = scene_root
+	var start_path: String = "."
+	var node_path_raw: Variant = params.get("node_path", null)
+	if node_path_raw != null:
+		var lookup: Dictionary = _lookup_scene_node(node_path_raw)
+		if not lookup.get("ok", false):
+			return lookup
+		var info: Dictionary = lookup.get("result", {})
+		start_node = info.get("node", null) as Node
+		start_path = str(info.get("path", "."))
+	var prop_filter: Array[String] = []
+	var props_raw: Variant = params.get("properties", null)
+	if typeof(props_raw) == TYPE_ARRAY:
+		for item in props_raw:
+			if typeof(item) == TYPE_STRING and not str(item).is_empty():
+				prop_filter.append(str(item))
+	var max_depth: int = 32
+	if params.has("max_depth"):
+		var depth_raw: Variant = params.get("max_depth")
+		if typeof(depth_raw) != TYPE_INT and typeof(depth_raw) != TYPE_FLOAT:
+			return _fail("invalid_argument", "max_depth must be an integer")
+		max_depth = int(depth_raw)
+		if max_depth < 1 or max_depth > 128:
+			return _fail("invalid_argument", "max_depth must be between 1 and 128")
+	return _ok({
+		"scene_path": _scene_path,
+		"root": _game_node_tree(start_node, start_path, include_properties, prop_filter, 0, max_depth),
+	})
+
+
+func _handle_get_node_info(params: Dictionary) -> Dictionary:
+	var lookup: Dictionary = _lookup_scene_node(params.get("node_path", "."))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var node: Node = info.get("node", null) as Node
+	var path: String = str(info.get("path", "."))
+	var prop_filter: Array[String] = []
+	var props_raw: Variant = params.get("properties", null)
+	if typeof(props_raw) == TYPE_ARRAY:
+		for item in props_raw:
+			if typeof(item) == TYPE_STRING and not str(item).is_empty():
+				prop_filter.append(str(item))
+	return _ok({
+		"path": path,
+		"name": str(node.name),
+		"type": node.get_class(),
+		"script": _script_path(node),
+		"groups": _node_groups(node),
+		"properties": _object_properties(node, 0, prop_filter),
+		"child_count": node.get_child_count(),
+	})
+
+
+func _collect_ui_elements(node: Node, path: String, elements: Array, visible_only: bool, max_results: int) -> void:
+	if node is Control:
+		var control: Control = node as Control
+		if not visible_only or control.is_visible_in_tree():
+			if elements.size() >= max_results:
+				_ui_truncated = true
+			else:
+				var rect: Rect2 = control.get_global_rect()
+				var text_value: Variant = null
+				if _has_property(control, "text"):
+					var text_raw: Variant = control.get("text")
+					if typeof(text_raw) == TYPE_STRING or typeof(text_raw) == TYPE_STRING_NAME:
+						text_value = str(text_raw)
+				var disabled_value: Variant = null
+				if _has_property(control, "disabled"):
+					disabled_value = bool(control.get("disabled"))
+				elements.append({
+					"path": path,
+					"name": str(control.name),
+					"type": control.get_class(),
+					"text": text_value,
+					"visible": control.visible,
+					"visible_in_tree": control.is_visible_in_tree(),
+					"disabled": disabled_value,
+					"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
+				})
+	for child in node.get_children():
+		var child_node: Node = child
+		var child_path: String = str(child_node.name) if path == "." else path + "/" + str(child_node.name)
+		_collect_ui_elements(child_node, child_path, elements, visible_only, max_results)
+
+
+func _handle_get_ui_elements(params: Dictionary) -> Dictionary:
+	var scene_root: Node = _scene_root_node()
+	if scene_root == null:
+		return _fail("godot_error", "Game scene is not available")
+	var visible_only: bool = false
+	if params.has("visible_only"):
+		if typeof(params.get("visible_only")) != TYPE_BOOL:
+			return _fail("invalid_argument", "visible_only must be a boolean")
+		visible_only = bool(params.get("visible_only"))
+	var max_results: int = 500
+	if params.has("max_results"):
+		var max_raw: Variant = params.get("max_results")
+		if typeof(max_raw) != TYPE_INT and typeof(max_raw) != TYPE_FLOAT:
+			return _fail("invalid_argument", "max_results must be an integer")
+		max_results = int(max_raw)
+		if max_results < 1 or max_results > 5000:
+			return _fail("invalid_argument", "max_results must be between 1 and 5000")
+	_ui_truncated = false
+	var elements: Array = []
+	_collect_ui_elements(scene_root, ".", elements, visible_only, max_results)
+	return _ok({"elements": elements, "count": elements.size(), "truncated": _ui_truncated})
+
+
+func _handle_get_state() -> Dictionary:
+	var window_size: Vector2i = DisplayServer.window_get_size()
+	var version_info: Dictionary = Engine.get_version_info()
+	return _ok({
+		"scene_path": _scene_path,
+		"pid": OS.get_process_id(),
+		"headless": DisplayServer.get_name() == "headless",
+		"fps": Engine.get_frames_per_second(),
+		"frames_drawn": Engine.get_frames_drawn(),
+		"process_frames": Engine.get_process_frames(),
+		"physics_frames": Engine.get_physics_frames(),
+		"time_scale": Engine.time_scale,
+		"paused": paused,
+		"window_size": [window_size.x, window_size.y],
+		"root_child_count": root.get_child_count(),
+		"engine_version": str(version_info.get("string", "")),
+	})
+
+
+func _validate_readonly_expression(expression: String) -> Dictionary:
+	if expression.is_empty() or expression.contains(String.chr(0)):
+		return _fail("invalid_argument", "expression must be a non-empty string without NUL characters")
+	if expression.length() > 4000:
+		return _fail("invalid_argument", "expression must be at most 4000 characters")
+	if expression.contains("\n") or expression.contains("\r") or expression.contains(";"):
+		return _fail("invalid_argument", "expression must be a single expression without ; or newlines")
+	var assignment_regex: RegEx = RegEx.new()
+	assignment_regex.compile("(^|[^=!<>])=(?!=)")
+	if assignment_regex.search(expression) != null:
+		return _fail("invalid_argument", "eval_game is read-only and does not allow assignments", "Use a test script or scene editing tools for mutations.")
+	var blocked: Array[String] = [
+		"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+		"await ", "yield ", "load(", "preload(", "FileAccess", "DirAccess",
+		"ResourceLoader", "ResourceSaver", "ProjectSettings", "DisplayServer",
+		"RenderingServer", "PhysicsServer", "NavigationServer", "AudioServer",
+		"InputMap", "OS.", "Engine.", "Input.", "quit(", "free(", "queue_free",
+		"call_deferred", "emit_signal", "connect(", "disconnect(", "change_scene",
+		"reload_current_scene", "create_timer", "print(", "printerr(", "push_error",
+		"push_warning", "set_", "add_", "remove_", "clear(", "erase(", "append(",
+		"insert(", "pop_", "sort(", "shuffle(", "resize(", "assign(",
+	]
+	for token in blocked:
+		if expression.contains(token):
+			return _fail("invalid_argument", "eval_game is read-only and blocks token: " + token, "Use a test script or scene editing tools for mutations.")
+	return _ok({})
+
+
+func _is_truthy(value: Variant) -> bool:
+	match typeof(value):
+		TYPE_NIL:
+			return false
+		TYPE_BOOL:
+			return bool(value)
+		TYPE_INT:
+			return int(value) != 0
+		TYPE_FLOAT:
+			return float(value) != 0.0
+		TYPE_STRING, TYPE_STRING_NAME:
+			return not str(value).is_empty()
+		TYPE_ARRAY, TYPE_DICTIONARY:
+			return value.size() > 0
+		_:
+			return true
+
+
+func _handle_eval(params: Dictionary) -> Dictionary:
+	var expression_raw: Variant = params.get("expression", null)
+	if typeof(expression_raw) != TYPE_STRING:
+		return _fail("invalid_argument", "expression must be a non-empty string")
+	var expression_text: String = str(expression_raw)
+	var readonly_check: Dictionary = _validate_readonly_expression(expression_text)
+	if not readonly_check.get("ok", false):
+		return readonly_check
+	var lookup: Dictionary = _lookup_scene_node(params.get("node_path", "."))
+	if not lookup.get("ok", false):
+		return lookup
+	var info: Dictionary = lookup.get("result", {})
+	var base_node: Node = info.get("node", null) as Node
+	var path: String = str(info.get("path", "."))
+	var args: Array = []
+	var args_raw: Variant = params.get("args", null)
+	if args_raw != null:
+		if typeof(args_raw) != TYPE_ARRAY:
+			return _fail("invalid_argument", "args must be a list")
+		args = args_raw
+		if args.size() > 100:
+			return _fail("invalid_argument", "args must contain at most 100 entries")
+	var expression: Expression = Expression.new()
+	var parse_error: int = expression.parse(expression_text)
+	if parse_error != OK:
+		return _fail("invalid_argument", "Invalid expression: " + expression.get_error_text())
+	var value: Variant = expression.execute(args, base_node, false, true)
+	if expression.has_execute_failed():
+		return _fail("godot_error", "Expression failed: " + expression.get_error_text())
+	return _ok({
+		"expression": expression_text,
+		"node_path": path,
+		"value": _serialize_value(value),
+		"truthy": _is_truthy(value),
+	})
+
+
+func _serialize_value(value: Variant, depth: int = 0) -> Variant:
+	if depth > 8:
+		return str(value)
+	match typeof(value):
+		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING:
+			return value
+		TYPE_VECTOR2:
+			var v2: Vector2 = value
+			return {"type": "Vector2", "value": [v2.x, v2.y]}
+		TYPE_VECTOR2I:
+			var v2i: Vector2i = value
+			return {"type": "Vector2i", "value": [v2i.x, v2i.y]}
+		TYPE_VECTOR3:
+			var v3: Vector3 = value
+			return {"type": "Vector3", "value": [v3.x, v3.y, v3.z]}
+		TYPE_VECTOR3I:
+			var v3i: Vector3i = value
+			return {"type": "Vector3i", "value": [v3i.x, v3i.y, v3i.z]}
+		TYPE_VECTOR4:
+			var v4: Vector4 = value
+			return {"type": "Vector4", "value": [v4.x, v4.y, v4.z, v4.w]}
+		TYPE_VECTOR4I:
+			var v4i: Vector4i = value
+			return {"type": "Vector4i", "value": [v4i.x, v4i.y, v4i.z, v4i.w]}
+		TYPE_RECT2:
+			var rect: Rect2 = value
+			return {"type": "Rect2", "value": [rect.position.x, rect.position.y, rect.size.x, rect.size.y]}
+		TYPE_RECT2I:
+			var rect_i: Rect2i = value
+			return {"type": "Rect2i", "value": [rect_i.position.x, rect_i.position.y, rect_i.size.x, rect_i.size.y]}
+		TYPE_TRANSFORM2D:
+			var t2: Transform2D = value
+			return {"type": "Transform2D", "value": [t2.x.x, t2.x.y, t2.y.x, t2.y.y, t2.origin.x, t2.origin.y]}
+		TYPE_TRANSFORM3D:
+			var t3: Transform3D = value
+			return {
+				"type": "Transform3D",
+				"value": [
+					t3.basis.x.x, t3.basis.x.y, t3.basis.x.z,
+					t3.basis.y.x, t3.basis.y.y, t3.basis.y.z,
+					t3.basis.z.x, t3.basis.z.y, t3.basis.z.z,
+					t3.origin.x, t3.origin.y, t3.origin.z,
+				],
+			}
+		TYPE_BASIS:
+			var basis: Basis = value
+			return {
+				"type": "Basis",
+				"value": [
+					basis.x.x, basis.x.y, basis.x.z,
+					basis.y.x, basis.y.y, basis.y.z,
+					basis.z.x, basis.z.y, basis.z.z,
+				],
+			}
+		TYPE_QUATERNION:
+			var quat: Quaternion = value
+			return {"type": "Quaternion", "value": [quat.x, quat.y, quat.z, quat.w]}
+		TYPE_PLANE:
+			var plane: Plane = value
+			return {"type": "Plane", "value": [plane.normal.x, plane.normal.y, plane.normal.z, plane.d]}
+		TYPE_AABB:
+			var box: AABB = value
+			return {
+				"type": "AABB",
+				"value": [box.position.x, box.position.y, box.position.z, box.size.x, box.size.y, box.size.z],
+			}
+		TYPE_PROJECTION:
+			var projection: Projection = value
+			return {
+				"type": "Projection",
+				"value": [
+					projection.x.x, projection.x.y, projection.x.z, projection.x.w,
+					projection.y.x, projection.y.y, projection.y.z, projection.y.w,
+					projection.z.x, projection.z.y, projection.z.z, projection.z.w,
+					projection.w.x, projection.w.y, projection.w.z, projection.w.w,
+				],
+			}
+		TYPE_COLOR:
+			var color: Color = value
+			return {"type": "Color", "value": [color.r, color.g, color.b, color.a]}
+		TYPE_NODE_PATH:
+			return {"type": "NodePath", "value": str(value)}
+		TYPE_STRING_NAME:
+			return {"type": "StringName", "value": str(value)}
+		TYPE_ARRAY:
+			var items: Array = []
+			for item in value:
+				items.append(_serialize_value(item, depth + 1))
+			return {"type": "Array", "value": items}
+		TYPE_DICTIONARY:
+			var mapping: Dictionary = {}
+			var source: Dictionary = value
+			for key in source.keys():
+				mapping[str(key)] = _serialize_value(source[key], depth + 1)
+			return {"type": "Dictionary", "value": mapping}
+		TYPE_PACKED_BYTE_ARRAY:
+			var bytes: PackedByteArray = value
+			var byte_items: Array = []
+			for item in bytes:
+				byte_items.append(int(item))
+			return {"type": "PackedByteArray", "value": byte_items}
+		TYPE_PACKED_INT32_ARRAY:
+			var int32s: PackedInt32Array = value
+			var int32_items: Array = []
+			for item in int32s:
+				int32_items.append(int(item))
+			return {"type": "PackedInt32Array", "value": int32_items}
+		TYPE_PACKED_INT64_ARRAY:
+			var int64s: PackedInt64Array = value
+			var int64_items: Array = []
+			for item in int64s:
+				int64_items.append(int(item))
+			return {"type": "PackedInt64Array", "value": int64_items}
+		TYPE_PACKED_FLOAT32_ARRAY:
+			var float32s: PackedFloat32Array = value
+			var float32_items: Array = []
+			for item in float32s:
+				float32_items.append(float(item))
+			return {"type": "PackedFloat32Array", "value": float32_items}
+		TYPE_PACKED_FLOAT64_ARRAY:
+			var float64s: PackedFloat64Array = value
+			var float64_items: Array = []
+			for item in float64s:
+				float64_items.append(float(item))
+			return {"type": "PackedFloat64Array", "value": float64_items}
+		TYPE_PACKED_STRING_ARRAY:
+			var strings: PackedStringArray = value
+			var string_items: Array = []
+			for item in strings:
+				string_items.append(str(item))
+			return {"type": "PackedStringArray", "value": string_items}
+		TYPE_PACKED_VECTOR2_ARRAY:
+			var vec2s: PackedVector2Array = value
+			var vec2_items: Array = []
+			for item in vec2s:
+				vec2_items.append([item.x, item.y])
+			return {"type": "PackedVector2Array", "value": vec2_items}
+		TYPE_PACKED_VECTOR3_ARRAY:
+			var vec3s: PackedVector3Array = value
+			var vec3_items: Array = []
+			for item in vec3s:
+				vec3_items.append([item.x, item.y, item.z])
+			return {"type": "PackedVector3Array", "value": vec3_items}
+		TYPE_PACKED_VECTOR4_ARRAY:
+			var vec4s: PackedVector4Array = value
+			var vec4_items: Array = []
+			for item in vec4s:
+				vec4_items.append([item.x, item.y, item.z, item.w])
+			return {"type": "PackedVector4Array", "value": vec4_items}
+		TYPE_PACKED_COLOR_ARRAY:
+			var colors: PackedColorArray = value
+			var color_items: Array = []
+			for item in colors:
+				color_items.append([item.r, item.g, item.b, item.a])
+			return {"type": "PackedColorArray", "value": color_items}
+		TYPE_OBJECT:
+			if value == null:
+				return null
+			var object: Object = value
+			if object is Resource:
+				var resource: Resource = object
+				if not resource.resource_path.is_empty():
+					return {"type": "Resource", "path": resource.resource_path}
+				return {
+					"type": "Resource",
+					"resource_type": resource.get_class(),
+					"properties": _object_properties(resource, depth + 1),
+				}
+			return str(value)
+		_:
+			return str(value)

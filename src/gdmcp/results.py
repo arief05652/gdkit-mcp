@@ -366,3 +366,124 @@ class ScreenshotResult(TypedDict):
     width: int
     height: int
     bytes: int
+
+
+class GameTreeResult(TypedDict):
+    scene_path: str
+    root: JsonObject
+
+
+class GameNodeInfoResult(TypedDict):
+    path: str
+    name: str
+    type: str
+    script: str | None
+    groups: list[str]
+    properties: JsonObject
+    child_count: int
+
+
+class UiElementsResult(TypedDict):
+    elements: list[JsonObject]
+    count: int
+    truncated: bool
+
+
+class GameStateResult(TypedDict):
+    scene_path: str
+    pid: int
+    headless: bool
+    fps: float
+    frames_drawn: int
+    process_frames: int
+    physics_frames: int
+    time_scale: float
+    paused: bool
+    window_size: list[int]
+    root_child_count: int
+    engine_version: str
+
+
+class EvalGameResult(TypedDict):
+    expression: str
+    node_path: str
+    value: JsonValue
+    truthy: bool
+
+
+class WaitForConditionResult(TypedDict):
+    expression: str
+    matched: bool
+    timed_out: bool
+    value: JsonValue
+    attempts: int
+    elapsed_seconds: float
+
+
+class ClassInfoResult(TypedDict):
+    class_name: str
+    parent: str | None
+    instantiable: bool
+    is_node: bool
+    is_resource: bool
+    properties: list[JsonObject]
+
+
+class ResourceInfoResult(TypedDict):
+    path: str
+    resource_type: str
+    properties: JsonObject
+
+
+class InstantiateSceneResult(TypedDict):
+    scene_path: str
+    node_path: str
+    name: str
+    parent: str
+    dirty: bool
+
+
+class CreateInheritedSceneResult(TypedDict):
+    scene_path: str
+    base_path: str
+    root_name: str
+    saved: bool
+    dirty: bool
+
+
+class RunTestsResult(TypedDict):
+    ok: bool
+    returncode: int
+    path: str
+    filter: str | None
+    total: int
+    passed: int
+    failed: int
+    suites: list[JsonObject]
+    tests: list[JsonObject]
+    error: str | None
+    stdout: str
+    stderr: str
+    godot_version: str
+
+
+class ImportProjectResult(TypedDict):
+    ok: bool
+    returncode: int
+    project_path: str
+    stdout: str
+    stderr: str
+    godot_version: str
+
+
+class ExportProjectResult(TypedDict):
+    ok: bool
+    returncode: int
+    preset: str
+    debug: bool
+    output_path: str
+    absolute_path: str
+    bytes: int
+    stdout: str
+    stderr: str
+    godot_version: str

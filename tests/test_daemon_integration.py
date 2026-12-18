@@ -12,9 +12,11 @@ from gdmcp.config import Settings
 from gdmcp.daemon import DaemonManager
 from gdmcp.errors import ErrorCode, GdmcpError
 from gdmcp.files import FileService
+from gdmcp.project_ops import ProjectOpsService
 from gdmcp.project_settings import ProjectSettingsService
 from gdmcp.runner import ProcessService
 from gdmcp.scene import SceneService
+from gdmcp.testing import SuiteRunner
 from gdmcp.uid import UidService
 
 
@@ -941,6 +943,177 @@ async def test_phase3_save_guard_script_cache_and_project_settings(
     removed = await settings_service.remove_autoload("Game")
     assert removed["removed"] is True
     assert (await settings_service.list_autoloads())["count"] == 0
+
+
+@requires_godot
+async def test_p0_class_resource_instancing_and_inheritance(
+    project: Path, settings: Settings, manager: DaemonManager
+) -> None:
+    scenes = SceneService(settings, manager)
+    class_info = await scenes.get_class_info("Node2D")
+    assert class_info["class_name"] == "Node2D"
+    assert class_info["parent"] == "CanvasItem"
+    assert class_info["is_node"] is True
+    properties = class_info["properties"]
+    assert isinstance(properties, list)
+    position = next(prop for prop in properties if prop["name"] == "position")
+    assert position["type"] == "Vector2"
+    assert position["default"] == {"type": "Vector2", "value": [0.0, 0.0]}
+    with pytest.raises(GdmcpError) as exc:
+        await scenes.get_class_info("NoSuchClass")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+    await scenes.create_resource(
+        "shapes/box.tres",
+        "RectangleShape2D",
+        properties={"size": [4, 6]},
+    )
+    resource = await scenes.get_resource("shapes/box.tres", properties=["size"])
+    assert resource["resource_type"] == "RectangleShape2D"
+    resource_props = resource["properties"]
+    assert isinstance(resource_props, dict)
+    size = resource_props["size"]
+    assert isinstance(size, dict)
+    assert size["type"] == "Vector2"
+    assert size["value"] == pytest.approx([4.0, 6.0])
+
+    await scenes.create_scene("scenes/child.tscn", root_name="Child", root_type="Node2D")
+    await scenes.add_node(
+        [{"name": "Inner", "type": "Node2D", "properties": {"position": [3, 4]}}]
+    )
+    await scenes.save_scene()
+    await scenes.create_scene("scenes/parent.tscn", root_name="Parent", root_type="Node2D")
+    instance = await scenes.instantiate_scene(
+        "scenes/child.tscn",
+        parent=".",
+        name="ChildInstance",
+        properties={"position": [5, 6]},
+    )
+    assert instance["node_path"] == "ChildInstance"
+    await scenes.save_scene()
+    parent_text = (project / "scenes" / "parent.tscn").read_text()
+    assert "instance=ExtResource(" in parent_text
+    assert 'path="res://scenes/child.tscn"' in parent_text
+
+    await scenes.create_inherited_scene(
+        "scenes/derived.tscn",
+        "scenes/child.tscn",
+        root_name="Derived",
+    )
+    await scenes.set_node_property(".", "position", [10, 20])
+    await scenes.set_node_property("Inner", "position", [30, 40])
+    await scenes.add_node([{"name": "Extra", "type": "Node2D", "parent": "."}])
+    await scenes.save_scene()
+    derived_text = (project / "scenes" / "derived.tscn").read_text()
+    assert "instance=ExtResource(" in derived_text
+    assert 'path="res://scenes/child.tscn"' in derived_text
+    assert 'name="Extra"' in derived_text
+    await scenes.open_scene("scenes/derived.tscn", discard=True)
+    derived_root = await scenes.get_scene_tree(node_path=".")
+    root_data = derived_root["root"]
+    assert isinstance(root_data, dict)
+    root_props = root_data["properties"]
+    assert isinstance(root_props, dict)
+    root_position = root_props["position"]
+    assert isinstance(root_position, dict)
+    assert root_position["value"] == pytest.approx([10.0, 20.0])
+
+
+@requires_godot
+async def test_p0_runtime_bridge_and_test_runner(
+    project: Path, settings: Settings
+) -> None:
+    (project / "project.godot").write_text(
+        'config_version=5\n\n'
+        '[application]\n'
+        'config/name="RuntimeTest"\n'
+        'run/main_scene="res://main.tscn"\n'
+    )
+    (project / "main.gd").write_text(
+        "extends Control\n\n"
+        "var state := 0\n\n"
+        "func _ready() -> void:\n"
+        '\tprint("READY_MARKER")\n\n'
+        "func _process(_delta: float) -> void:\n"
+        "\tstate += 1\n"
+    )
+    (project / "main.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n'
+        '[ext_resource type="Script" path="res://main.gd" id="1"]\n'
+        '[node name="Main" type="Control"]\n'
+        'script = ExtResource("1")\n'
+        '[node name="Title" type="Label" parent="."]\n'
+        'offset_left = 10.0\n'
+        'offset_top = 8.0\n'
+        'offset_right = 200.0\n'
+        'offset_bottom = 30.0\n'
+        'text = "HELLO"\n'
+    )
+    processes = ProcessService(settings)
+    try:
+        await processes.run_project(headless=True)
+        waited = await processes.wait_for_output(pattern="READY_MARKER", timeout=20.0)
+        assert waited["matched"] is True
+        state = await processes.get_game_state()
+        assert state["headless"] is True
+        assert state["scene_path"] == "res://main.tscn"
+        assert state["paused"] is False
+        tree = await processes.get_game_tree(include_properties=False)
+        root_data = tree["root"]
+        assert isinstance(root_data, dict)
+        assert root_data["name"] == "Main"
+        info = await processes.get_node_info("Title", properties=["text"])
+        assert info["type"] == "Label"
+        info_props = info["properties"]
+        assert isinstance(info_props, dict)
+        assert info_props["text"] == "HELLO"
+        ui = await processes.get_ui_elements()
+        assert ui["count"] == 2
+        elements = ui["elements"]
+        assert isinstance(elements, list)
+        label = next(element for element in elements if element["name"] == "Title")
+        assert label["text"] == "HELLO"
+        evaluated = await processes.eval_game("state", node_path=".")
+        assert evaluated["truthy"] is True
+        condition = await processes.wait_for_condition("state > 2", timeout=5.0)
+        assert condition["matched"] is True
+        assert condition["timed_out"] is False
+        with pytest.raises(GdmcpError) as exc:
+            await processes.eval_game("state = 1", node_path=".")
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    finally:
+        await processes.close()
+
+    tests_dir = project / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_game.gd").write_text(
+        'extends "res://.godot/gdmcp/test_suite.gd"\n\n'
+        "var value := 0\n\n"
+        "func setup() -> void:\n"
+        "\tvalue = 1\n\n"
+        "func test_pass() -> void:\n"
+        "\tassert_eq(value, 1)\n\n"
+        "func test_fail() -> void:\n"
+        '\tassert_true(false, "boom")\n'
+    )
+    tests = SuiteRunner(settings)
+    result = await tests.run_tests()
+    assert result["ok"] is False
+    assert result["total"] == 2
+    assert result["passed"] == 1
+    assert result["failed"] == 1
+    test_rows = result["tests"]
+    assert isinstance(test_rows, list)
+    failing = next(row for row in test_rows if row["name"] == "test_fail")
+    assert failing["status"] == "failed"
+    assert "boom" in failing["failures"][0]
+    filtered = await tests.run_tests(filter="pass")
+    assert filtered["ok"] is True
+    assert filtered["total"] == 1
+    assert filtered["passed"] == 1
+    ops = ProjectOpsService(settings)
+    imported = await ops.import_project()
+    assert imported["ok"] is True
 
 
 @requires_godot

@@ -424,3 +424,74 @@ async def test_delete_scene_service(project: Path, backend: FakeBackend, service
     with pytest.raises(GdmcpError) as exc:
         await service.delete_scene("scenes/main.tscn", discard="yes")  # type: ignore[arg-type]
     assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+
+async def test_class_resource_instantiate_and_inherited_scene_service(
+    project: Path, backend: FakeBackend, service: SceneService
+) -> None:
+    result = await service.get_class_info("Node2D")
+    assert result["method"] == "get_class_info"
+    assert backend.calls[-1][1:] == ("get_class_info", {"class_name": "Node2D"})
+    for name in ("", "Bad\x00Class"):
+        with pytest.raises(GdmcpError) as exc:
+            await service.get_class_info(name)
+        assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    (project / "scenes" / "shape.tres").write_text("[gd_resource]")
+    result = await service.get_resource("scenes/shape.tres", properties=["size"])
+    assert result["method"] == "get_resource"
+    assert backend.calls[-1][1:] == (
+        "get_resource",
+        {"path": "res://scenes/shape.tres", "properties": ["size"]},
+    )
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_resource("scenes/missing.tres")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+    with pytest.raises(GdmcpError) as exc:
+        await service.get_resource("scenes/shape.tres", properties="size")  # type: ignore[arg-type]
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+
+    (project / "scenes" / "child.tscn").write_text("[gd_scene format=3]\n")
+    result = await service.instantiate_scene(
+        "scenes/child.tscn",
+        parent=".",
+        name="Child",
+        properties={"position": [1, 2]},
+    )
+    assert result["method"] == "instantiate_scene"
+    assert backend.calls[-1][1:] == (
+        "instantiate_scene",
+        {
+            "scene_path": "res://scenes/child.tscn",
+            "parent": ".",
+            "name": "Child",
+            "properties": {"position": [1, 2]},
+        },
+    )
+    with pytest.raises(GdmcpError) as exc:
+        await service.instantiate_scene("scenes/missing.tscn")
+    assert exc.value.code is ErrorCode.NOT_FOUND
+
+    result = await service.create_inherited_scene(
+        "scenes/derived.tscn",
+        "scenes/child.tscn",
+        root_name="Derived",
+        discard=True,
+    )
+    assert result["method"] == "create_inherited_scene"
+    assert backend.calls[-1][1:] == (
+        "create_inherited_scene",
+        {
+            "path": "res://scenes/derived.tscn",
+            "base_path": "res://scenes/child.tscn",
+            "overwrite": False,
+            "discard": True,
+            "root_name": "Derived",
+        },
+    )
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_inherited_scene("scenes/derived.scn", "scenes/child.tscn")
+    assert exc.value.code is ErrorCode.INVALID_ARGUMENT
+    with pytest.raises(GdmcpError) as exc:
+        await service.create_inherited_scene("scenes/other.tscn", "scenes/missing.tscn")
+    assert exc.value.code is ErrorCode.NOT_FOUND
