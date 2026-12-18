@@ -100,12 +100,18 @@ class WriteFileResult(TypedDict):
     path: str
     bytes_written: int
     created: bool
+    ok: bool
+    diagnostics: list[JsonObject]
+    diagnostics_error: str | None
 
 
 class EditFileResult(TypedDict):
     path: str
     replacements: int
     bytes_written: int
+    ok: bool
+    diagnostics: list[JsonObject]
+    diagnostics_error: str | None
 
 
 class SearchProjectResult(TypedDict):
@@ -487,3 +493,73 @@ class ExportProjectResult(TypedDict):
     stdout: str
     stderr: str
     godot_version: str
+
+
+class ScriptDiagnosticsResult(TypedDict):
+    path: str
+    ok: bool
+    returncode: int
+    diagnostics: list[JsonObject]
+    stdout: str
+    stderr: str
+    godot_version: str
+
+
+class CreateShaderResult(TypedDict):
+    path: str
+    bytes_written: int
+    created: bool
+
+
+class CreateAnimationResult(TypedDict):
+    path: str
+    resource_type: str
+    tracks: int
+    length: float
+    loop_mode: str
+    saved: bool
+
+
+class ListAudioBusesResult(TypedDict):
+    buses: list[JsonObject]
+    count: int
+
+
+class SetAudioBusResult(TypedDict):
+    name: str
+    index: int
+    created: bool
+    volume_db: float
+    mute: bool
+    solo: bool
+    send: str
+    path: str
+    saved: bool
+
+
+class ThemeResult(TypedDict):
+    path: str
+    resource_type: str
+    applied: list[JsonObject]
+    saved: bool
+
+
+class BatchEditResult(TypedDict):
+    ok: bool
+    scenes: list[JsonObject]
+    saved: bool
+    undo_available: bool
+
+
+class UndoBatchResult(TypedDict):
+    undone: bool
+    restored: list[str]
+
+
+class ScaffoldProjectResult(TypedDict):
+    project_path: str
+    name: str
+    template: str
+    files: list[str]
+    main_scene: str
+    saved: bool

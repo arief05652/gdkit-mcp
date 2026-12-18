@@ -64,6 +64,17 @@ async def test_server_registers_phase_three_tools(tmp_path: Path) -> None:
         "run_tests",
         "import_project",
         "export_project",
+        "check_script",
+        "create_material",
+        "create_shader",
+        "create_animation",
+        "list_audio_buses",
+        "set_audio_bus",
+        "create_theme",
+        "edit_theme",
+        "batch_edit",
+        "undo_last_batch",
+        "scaffold_project",
         "send_input",
         "take_screenshot",
         "get_game_tree",
@@ -188,9 +199,10 @@ async def test_server_annotations_schemas_version_and_progress(
     assert server.instructions is not None
     assert "automated checks" in server.instructions
     assert "timeout arguments are in seconds" in server.instructions
+    assert "token usage" in server.instructions
 
     tools = await server.list_tools()
-    assert len(tools) == 65
+    assert len(tools) == 76
     wait_tool = next(tool for tool in tools if tool.name == "wait_for_output")
     wait_props = wait_tool.inputSchema.get("properties")
     assert isinstance(wait_props, dict)
@@ -480,6 +492,41 @@ class ContractBackend(FakeBackend):
                 "saved": True,
                 "dirty": False,
             }
+        if method == "get_scene_status":
+            return {"has_scene": False, "scene_path": None, "dirty": False}
+        if method == "create_animation":
+            return {
+                "path": values["path"],
+                "resource_type": "Animation",
+                "tracks": len(values["tracks"]),
+                "length": values["length"],
+                "loop_mode": values["loop_mode"],
+                "saved": True,
+            }
+        if method == "list_audio_buses":
+            return {
+                "buses": [{"index": 0, "name": "Master", "volume_db": 0.0, "mute": False, "solo": False, "send": ""}],
+                "count": 1,
+            }
+        if method == "set_audio_bus":
+            return {
+                "name": values["name"],
+                "index": 1,
+                "created": True,
+                "volume_db": values.get("volume_db", 0.0),
+                "mute": values.get("mute", False),
+                "solo": values.get("solo", False),
+                "send": values.get("send", "Master"),
+                "path": "res://default_bus_layout.tres",
+                "saved": True,
+            }
+        if method in ("create_theme", "edit_theme"):
+            return {
+                "path": values["path"],
+                "resource_type": "Theme",
+                "applied": values.get("properties", []),
+                "saved": True,
+            }
         return {"method": method}
 
 
@@ -512,6 +559,8 @@ async def test_all_tools_contract_through_client_session(
     monkeypatch.setattr("gdmcp.testing.detect_godot_version", detect)
     monkeypatch.setattr("gdmcp.project_ops.resolve_godot_binary", lambda configured: "/fake/godot")
     monkeypatch.setattr("gdmcp.project_ops.detect_godot_version", detect)
+    monkeypatch.setattr("gdmcp.diagnostics.resolve_godot_binary", lambda configured: "/fake/godot")
+    monkeypatch.setattr("gdmcp.diagnostics.detect_godot_version", detect)
     manager = ContractManager()
     monkeypatch.setattr("gdmcp.runner.ProcessManager", lambda **kwargs: manager)
 
@@ -523,6 +572,7 @@ async def test_all_tools_contract_through_client_session(
     monkeypatch.setattr("gdmcp.uid.run_command", fake_run_command)
     monkeypatch.setattr("gdmcp.testing.run_command", fake_run_command)
     monkeypatch.setattr("gdmcp.project_ops.run_command", fake_run_command)
+    monkeypatch.setattr("gdmcp.diagnostics.run_command", fake_run_command)
 
     async def fake_bridge_request(
         self: object,
@@ -722,6 +772,71 @@ async def test_all_tools_contract_through_client_session(
             "edit_resource",
             {"path": "existing.tres", "properties": {"resource_name": "Edited"}},
         )
+        await call("check_script", {"path": "player.gd"})
+        await call(
+            "create_material",
+            {"path": "mat.tres", "properties": {"metallic": 0.5}},
+        )
+        await call(
+            "create_shader",
+            {"path": "shader.gdshader", "code": "shader_type canvas_item;\n"},
+        )
+        await call(
+            "create_animation",
+            {
+                "path": "anim.tres",
+                "tracks": [
+                    {
+                        "type": "value",
+                        "path": "Sprite:visible",
+                        "keys": [{"time": 0, "value": True}],
+                    }
+                ],
+            },
+        )
+        await call("list_audio_buses")
+        await call("set_audio_bus", {"name": "SFX", "volume_db": -6.0})
+        await call(
+            "create_theme",
+            {
+                "path": "theme.tres",
+                "properties": [
+                    {
+                        "kind": "color",
+                        "theme_type": "Button",
+                        "name": "font_color",
+                        "value": "#ff0000",
+                    }
+                ],
+            },
+        )
+        await call(
+            "edit_theme",
+            {
+                "path": "existing.tres",
+                "properties": [
+                    {
+                        "kind": "font_size",
+                        "theme_type": "Button",
+                        "name": "font_size",
+                        "value": 20,
+                    }
+                ],
+            },
+        )
+        await call(
+            "batch_edit",
+            {
+                "edits": [
+                    {
+                        "path": "scene.tscn",
+                        "operations": [{"op": "remove_node", "node_path": "Player"}],
+                    }
+                ]
+            },
+        )
+        await call("undo_last_batch")
+        await call("scaffold_project", {"path": str(tmp_path / "scaffold"), "template": "2d"})
         await call("delete_scene", {"path": "scene.tscn"})
 
     assert called == {tool.name for tool in await server.list_tools()}

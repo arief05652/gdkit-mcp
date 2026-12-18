@@ -131,10 +131,10 @@ Prioritas fitur agar agent bisa membuat dan memverifikasi game 2D/3D tanpa user 
 
 ### P1: Menyusul
 
-- [ ] Diagnostics script terstruktur (file, baris, kolom, pesan) setelah tulis/edit.
-- [ ] Helper domain prioritas: material/shader, animation, audio bus, UI/theme.
-- [ ] Batch edit beberapa scene dan undo/rollback lintas operasi.
-- [ ] Scaffolding project baru.
+- [x] Diagnostics script terstruktur (file, baris, kolom, pesan) setelah tulis/edit.
+- [x] Helper domain prioritas: material/shader, animation, audio bus, UI/theme.
+- [x] Batch edit beberapa scene dan undo/rollback lintas operasi.
+- [x] Scaffolding project baru.
 
 ## Di luar scope
 

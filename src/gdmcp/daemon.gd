@@ -328,6 +328,20 @@ func _dispatch(method: String, params: Dictionary) -> Dictionary:
 			return _handle_create_resource(params)
 		"edit_resource":
 			return _handle_edit_resource(params)
+		"get_scene_status":
+			return _handle_get_scene_status()
+		"close_scene":
+			return _handle_close_scene(params)
+		"create_animation":
+			return _handle_create_animation(params)
+		"list_audio_buses":
+			return _handle_list_audio_buses()
+		"set_audio_bus":
+			return _handle_set_audio_bus(params)
+		"create_theme":
+			return _handle_create_theme(params)
+		"edit_theme":
+			return _handle_edit_theme(params)
 		"get_project_setting":
 			return _handle_get_project_setting(params)
 		"set_project_setting":
@@ -361,6 +375,22 @@ func _handle_hello() -> Dictionary:
 		"scene_path": _scene_path if not _scene_path.is_empty() else null,
 		"dirty": _dirty,
 	})
+
+
+func _handle_get_scene_status() -> Dictionary:
+	return _ok({
+		"has_scene": _root != null,
+		"scene_path": _scene_path if not _scene_path.is_empty() else null,
+		"dirty": _dirty,
+	})
+
+
+func _handle_close_scene(params: Dictionary) -> Dictionary:
+	var guard: Dictionary = _dirty_guard(params)
+	if not guard.get("ok", false):
+		return guard
+	_clear_scene()
+	return _ok({"closed": true, "dirty": false})
 
 
 func _handle_get_uid(params: Dictionary) -> Dictionary:
@@ -2845,3 +2875,295 @@ func _handle_list_autoloads() -> Dictionary:
 		autoloads.append({"name": name, "path": path, "enabled": enabled})
 	autoloads.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.get("name", "")) < str(b.get("name", "")))
 	return _ok({"autoloads": autoloads, "count": autoloads.size()})
+
+
+func _finite_number(raw: Variant, label: String) -> Dictionary:
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return _fail("invalid_argument", label + " must be a number")
+	var number: float = float(raw)
+	if is_nan(number) or is_inf(number):
+		return _fail("invalid_argument", label + " must be finite")
+	return _ok(number)
+
+
+func _animation_track_type(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return _fail("invalid_argument", "Animation track type must be a string")
+	match str(raw):
+		"value":
+			return _ok(Animation.TYPE_VALUE)
+		"position_3d":
+			return _ok(Animation.TYPE_POSITION_3D)
+		"rotation_3d":
+			return _ok(Animation.TYPE_ROTATION_3D)
+		"scale_3d":
+			return _ok(Animation.TYPE_SCALE_3D)
+		"blend_shape":
+			return _ok(Animation.TYPE_BLEND_SHAPE)
+		"method":
+			return _ok(Animation.TYPE_METHOD)
+		"bezier":
+			return _ok(Animation.TYPE_BEZIER)
+		"audio":
+			return _ok(Animation.TYPE_AUDIO)
+		"animation":
+			return _ok(Animation.TYPE_ANIMATION)
+	return _fail("invalid_argument", "Unsupported animation track type: " + str(raw), "Use value, position_3d, rotation_3d, scale_3d, blend_shape, method, bezier, audio, or animation.")
+
+
+func _animation_loop_mode(raw: Variant) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return _fail("invalid_argument", "loop_mode must be a string")
+	match str(raw):
+		"none":
+			return _ok(Animation.LOOP_NONE)
+		"linear":
+			return _ok(Animation.LOOP_LINEAR)
+		"pingpong":
+			return _ok(Animation.LOOP_PINGPONG)
+	return _fail("invalid_argument", "Unsupported loop_mode: " + str(raw), "Use none, linear, or pingpong.")
+
+
+func _handle_create_animation(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), EDITABLE_RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	var overwrite_result: Dictionary = _bool_option(params, "overwrite", false)
+	if not overwrite_result.get("ok", false):
+		return overwrite_result
+	var overwrite: bool = bool(overwrite_result.get("result", false))
+	if FileAccess.file_exists(path) and not overwrite:
+		return _fail("invalid_argument", "Resource already exists: " + path, "Use overwrite=true to replace it.")
+	var length_result: Dictionary = _finite_number(params.get("length", 1.0), "length")
+	if not length_result.get("ok", false):
+		return length_result
+	var length: float = float(length_result.get("result", 1.0))
+	if length <= 0.0:
+		return _fail("invalid_argument", "length must be greater than 0")
+	var loop_result: Dictionary = _animation_loop_mode(params.get("loop_mode", "none"))
+	if not loop_result.get("ok", false):
+		return loop_result
+	var tracks_raw: Variant = params.get("tracks", [])
+	if typeof(tracks_raw) != TYPE_ARRAY:
+		return _fail("invalid_argument", "tracks must be a list")
+	var animation: Animation = Animation.new()
+	animation.length = length
+	animation.loop_mode = int(loop_result.get("result", Animation.LOOP_NONE))
+	var tracks: Array = tracks_raw
+	for track_raw in tracks:
+		if typeof(track_raw) != TYPE_DICTIONARY:
+			return _fail("invalid_argument", "Each animation track must be an object")
+		var track: Dictionary = track_raw
+		var type_result: Dictionary = _animation_track_type(track.get("type", "value"))
+		if not type_result.get("ok", false):
+			return type_result
+		var track_type: int = int(type_result.get("result", Animation.TYPE_VALUE))
+		var track_path_raw: Variant = track.get("path", null)
+		if typeof(track_path_raw) != TYPE_STRING or str(track_path_raw).is_empty():
+			return _fail("invalid_argument", "Animation track path must be a non-empty string", 'Use a path like "Sprite2D:position".')
+		var keys_raw: Variant = track.get("keys", null)
+		if typeof(keys_raw) != TYPE_ARRAY:
+			return _fail("invalid_argument", "Animation track keys must be a list")
+		var track_index: int = animation.add_track(track_type)
+		animation.track_set_path(track_index, NodePath(str(track_path_raw)))
+		var keys: Array = keys_raw
+		for key_raw in keys:
+			if typeof(key_raw) != TYPE_DICTIONARY:
+				return _fail("invalid_argument", "Each animation key must be an object")
+			var key: Dictionary = key_raw
+			var time_result: Dictionary = _finite_number(key.get("time", 0.0), "key time")
+			if not time_result.get("ok", false):
+				return time_result
+			var time: float = float(time_result.get("result", 0.0))
+			if time < 0.0:
+				return _fail("invalid_argument", "Animation key time must be non-negative")
+			var transition_result: Dictionary = _finite_number(key.get("transition", 1.0), "key transition")
+			if not transition_result.get("ok", false):
+				return transition_result
+			var decoded: Dictionary = _decode_value(key.get("value", null))
+			if not decoded.get("ok", false):
+				return decoded
+			var value: Variant = decoded.get("result", null)
+			if track_type == Animation.TYPE_POSITION_3D or track_type == Animation.TYPE_ROTATION_3D or track_type == Animation.TYPE_SCALE_3D:
+				var coerced: Dictionary = _coerce_for_property(TYPE_VECTOR3, value)
+				if not coerced.get("ok", false):
+					return coerced
+				value = coerced.get("result", Vector3.ZERO)
+			animation.track_insert_key(track_index, time, value, float(transition_result.get("result", 1.0)))
+	_ensure_directory_for_res_path(path)
+	var save_error: int = ResourceSaver.save(animation, path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save animation: " + error_string(save_error))
+	return _ok({
+		"path": path,
+		"resource_type": "Animation",
+		"tracks": animation.get_track_count(),
+		"length": animation.length,
+		"loop_mode": str(params.get("loop_mode", "none")),
+		"saved": true,
+	})
+
+
+func _handle_list_audio_buses() -> Dictionary:
+	var buses: Array = []
+	for index in range(AudioServer.bus_count):
+		buses.append({
+			"index": index,
+			"name": AudioServer.get_bus_name(index),
+			"volume_db": AudioServer.get_bus_volume_db(index),
+			"mute": AudioServer.is_bus_mute(index),
+			"solo": AudioServer.is_bus_solo(index),
+			"send": AudioServer.get_bus_send(index),
+		})
+	return _ok({"buses": buses, "count": buses.size()})
+
+
+func _handle_set_audio_bus(params: Dictionary) -> Dictionary:
+	var name_raw: Variant = params.get("name", null)
+	if typeof(name_raw) != TYPE_STRING or str(name_raw).is_empty() or str(name_raw).contains(String.chr(0)):
+		return _fail("invalid_argument", "Audio bus name must be a non-empty string")
+	var bus_name: String = str(name_raw)
+	var index: int = AudioServer.get_bus_index(bus_name)
+	var created: bool = false
+	if index < 0:
+		index = AudioServer.bus_count
+		AudioServer.add_bus(index)
+		AudioServer.set_bus_name(index, bus_name)
+		created = true
+	var volume_raw: Variant = params.get("volume_db", null)
+	if volume_raw != null:
+		var volume_result: Dictionary = _finite_number(volume_raw, "volume_db")
+		if not volume_result.get("ok", false):
+			return volume_result
+		AudioServer.set_bus_volume_db(index, float(volume_result.get("result", 0.0)))
+	var mute_result: Dictionary = _bool_option(params, "mute", AudioServer.is_bus_mute(index))
+	if not mute_result.get("ok", false):
+		return mute_result
+	AudioServer.set_bus_mute(index, bool(mute_result.get("result", false)))
+	var solo_result: Dictionary = _bool_option(params, "solo", AudioServer.is_bus_solo(index))
+	if not solo_result.get("ok", false):
+		return solo_result
+	AudioServer.set_bus_solo(index, bool(solo_result.get("result", false)))
+	var send_raw: Variant = params.get("send", null)
+	if send_raw != null:
+		if typeof(send_raw) != TYPE_STRING or str(send_raw).is_empty():
+			return _fail("invalid_argument", "send must be a non-empty bus name or null")
+		var send_name: String = str(send_raw)
+		if send_name == bus_name:
+			return _fail("invalid_argument", "A bus cannot send to itself")
+		if AudioServer.get_bus_index(send_name) < 0:
+			return _fail("invalid_argument", "Send bus not found: " + send_name)
+		AudioServer.set_bus_send(index, send_name)
+	var layout: AudioBusLayout = AudioServer.generate_bus_layout()
+	var layout_path_raw: Variant = ProjectSettings.get_setting("audio/buses/default_bus_layout", "res://default_bus_layout.tres")
+	var layout_path: String = str(layout_path_raw) if typeof(layout_path_raw) == TYPE_STRING and not str(layout_path_raw).is_empty() else "res://default_bus_layout.tres"
+	var validated: Dictionary = _validate_res_path(layout_path, EDITABLE_RESOURCE_EXTENSIONS, "audio bus layout")
+	if not validated.get("ok", false):
+		return validated
+	layout_path = str(validated.get("result", layout_path))
+	_ensure_directory_for_res_path(layout_path)
+	var save_error: int = ResourceSaver.save(layout, layout_path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save audio bus layout: " + error_string(save_error))
+	return _ok({
+		"name": bus_name,
+		"index": index,
+		"created": created,
+		"volume_db": AudioServer.get_bus_volume_db(index),
+		"mute": AudioServer.is_bus_mute(index),
+		"solo": AudioServer.is_bus_solo(index),
+		"send": AudioServer.get_bus_send(index),
+		"path": layout_path,
+		"saved": true,
+	})
+
+
+func _apply_theme_entries(theme: Theme, entries: Variant) -> Dictionary:
+	if typeof(entries) != TYPE_ARRAY:
+		return _fail("invalid_argument", "properties must be a list")
+	var applied: Array = []
+	for entry_raw in entries:
+		if typeof(entry_raw) != TYPE_DICTIONARY:
+			return _fail("invalid_argument", "Each theme property must be an object")
+		var entry: Dictionary = entry_raw
+		var kind_raw: Variant = entry.get("kind", "color")
+		if typeof(kind_raw) != TYPE_STRING:
+			return _fail("invalid_argument", "Theme property kind must be a string")
+		var kind: String = str(kind_raw)
+		var theme_type_raw: Variant = entry.get("theme_type", null)
+		var name_raw: Variant = entry.get("name", null)
+		if typeof(theme_type_raw) != TYPE_STRING or str(theme_type_raw).is_empty():
+			return _fail("invalid_argument", "Theme property theme_type must be a non-empty string")
+		if typeof(name_raw) != TYPE_STRING or str(name_raw).is_empty():
+			return _fail("invalid_argument", "Theme property name must be a non-empty string")
+		var theme_type: String = str(theme_type_raw)
+		var item_name: String = str(name_raw)
+		var decoded: Dictionary = _decode_value(entry.get("value", null))
+		if not decoded.get("ok", false):
+			return decoded
+		var value: Variant = decoded.get("result", null)
+		if kind == "color":
+			var coerced: Dictionary = _coerce_for_property(TYPE_COLOR, value)
+			if not coerced.get("ok", false):
+				return coerced
+			theme.set_color(item_name, theme_type, coerced.get("result", Color.WHITE))
+		elif kind == "font_size" or kind == "constant":
+			var coerced: Dictionary = _coerce_for_property(TYPE_INT, value)
+			if not coerced.get("ok", false):
+				return coerced
+			if kind == "font_size":
+				theme.set_font_size(item_name, theme_type, int(coerced.get("result", 0)))
+			else:
+				theme.set_constant(item_name, theme_type, int(coerced.get("result", 0)))
+		elif kind == "default_font_size":
+			var coerced: Dictionary = _coerce_for_property(TYPE_INT, value)
+			if not coerced.get("ok", false):
+				return coerced
+			theme.default_font_size = int(coerced.get("result", 0))
+		else:
+			return _fail("invalid_argument", "Unsupported theme property kind: " + kind, "Use color, font_size, constant, or default_font_size.")
+		applied.append({"kind": kind, "theme_type": theme_type, "name": item_name})
+	return _ok(applied)
+
+
+func _handle_create_theme(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), EDITABLE_RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	var overwrite_result: Dictionary = _bool_option(params, "overwrite", false)
+	if not overwrite_result.get("ok", false):
+		return overwrite_result
+	var overwrite: bool = bool(overwrite_result.get("result", false))
+	if FileAccess.file_exists(path) and not overwrite:
+		return _fail("invalid_argument", "Resource already exists: " + path, "Use edit_theme or pass overwrite=true.")
+	var theme: Theme = Theme.new()
+	var applied_result: Dictionary = _apply_theme_entries(theme, params.get("properties", []))
+	if not applied_result.get("ok", false):
+		return applied_result
+	_ensure_directory_for_res_path(path)
+	var save_error: int = ResourceSaver.save(theme, path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save theme: " + error_string(save_error))
+	return _ok({"path": path, "resource_type": "Theme", "applied": applied_result.get("result", []), "saved": true})
+
+
+func _handle_edit_theme(params: Dictionary) -> Dictionary:
+	var validated: Dictionary = _validate_res_path(params.get("path", null), EDITABLE_RESOURCE_EXTENSIONS, "resource")
+	if not validated.get("ok", false):
+		return validated
+	var path: String = str(validated.get("result", ""))
+	if not FileAccess.file_exists(path):
+		return _fail("not_found", "Theme not found: " + path, "Use create_theme first.")
+	var loaded: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE) as Resource
+	if loaded == null or not (loaded is Theme):
+		return _fail("godot_error", "Failed to load Theme: " + path)
+	var theme: Theme = loaded
+	var applied_result: Dictionary = _apply_theme_entries(theme, params.get("properties", []))
+	if not applied_result.get("ok", false):
+		return applied_result
+	var save_error: int = ResourceSaver.save(theme, path)
+	if save_error != OK:
+		return _fail("godot_error", "Failed to save theme: " + error_string(save_error))
+	return _ok({"path": path, "resource_type": "Theme", "applied": applied_result.get("result", []), "saved": true})

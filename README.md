@@ -187,24 +187,15 @@ Notes:
 - On Windows, use forward slashes in JSON paths or escape backslashes (`C:\\Tools\\...`).
 - For `uv tool install`, always prefer the absolute `gdmcp` binary path from `uv tool dir --bin` unless the MCP client is known to inherit your shell `PATH`.
 
-## MCP behavior
+## Available tools
 
-- Every tool declares `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` annotations.
-- Results include explicit `outputSchema` definitions and `structuredContent` alongside the text content.
-- Long operations (`run_headless_check`, `update_project_uids`, `wait_for_output`) emit MCP progress notifications when the client supplies a progress token.
-- Server instructions tell agents to verify gameplay/UI changes with automated checks (`run_scene`, `send_input`, `take_screenshot`, `stop_project`) instead of asking the user to play manually. Agents are told to announce non-headless game windows before opening them.
-- Tool `timeout` arguments are in seconds (not milliseconds) and are capped at 300 seconds. Oversized values fail fast with a hint to use `1.5` for `1500 ms`.
-- `set_node_property`, `set_node_properties`, `add_node`, and `set_project_setting` accept plain JSON for common Godot types based on the target type: `Vector2`/`Vector3` arrays or `{x,y}`, `Color` arrays, `{r,g,b,a}`, or `#rrggbb`, and `Rect2` arrays. Typed wrappers such as `{"type":"Vector2","value":[x,y]}` remain supported.
-- `send_input` events are documented in the tool schema: `action`, `key`, `mouse_motion`, and `mouse_button`. Pressed keys/actions stay held until a matching `pressed:false` event.
-- `run_script` defaults to headless with the Dummy audio driver. Pass `headless:false` (and optionally `audio_driver`) for live audio/display checks.
-- Runtime tools inspect the running game through the bridge: `get_game_tree`, `get_node_info`, `get_ui_elements`, `get_game_state`, `eval_game`, and `wait_for_condition`. `eval_game` evaluates read-only GDScript expressions against a node; assignments, IO, and mutating methods are rejected.
-- `get_class_info` returns ClassDB property metadata and defaults; `get_resource` loads a resource through Godot and returns serialized properties.
-- `instantiate_scene` adds another scene as a child instance; `create_inherited_scene` creates and opens a `.tscn` inherited from a base scene. Saving an inherited scene preserves the base instance and writes only property overrides and added nodes.
-- `run_tests` discovers GDScript suites under `tests/` (or another project directory), supports `filter`, and returns per-test pass/fail results. Suites extend `res://.godot/gdmcp/test_suite.gd`, define `test_*` methods, and may define `setup`, `teardown`, `setup_suite`, and `teardown_suite`. The suite helper provides `assert_true`, `assert_false`, `assert_eq`, `assert_ne`, `assert_null`, `assert_not_null`, `assert_contains`, `assert_gt`, and `assert_lt`.
-- `import_project` runs headless `--import`. `export_project` validates a preset in `export_presets.cfg` and runs `--export-release` or `--export-debug` to a path inside the project.
-- `delete_file` on a `.tscn`/`.scn` file that is the active daemon scene closes the working copy automatically; `delete_scene` still provides dirty-scene confirmation.
-- The server reports its version from the installed package metadata.
-- `SIGINT`, `SIGTERM`, and `SIGHUP` trigger graceful cleanup: tracked editor/game processes are stopped with escalation and Godot daemons are shut down cleanly before exit.
+- **Project and process:** `godot_status`, `get_godot_version`, `list_projects`, `get_project_info`, `launch_editor`, `run_project`, `run_scene`, `run_script`, `run_headless_check`, `run_tests`, `stop_project`, `get_debug_output`, `wait_for_output`, `import_project`, `export_project`, `scaffold_project`
+- **Runtime game:** `get_game_tree`, `get_node_info`, `get_ui_elements`, `get_game_state`, `eval_game`, `wait_for_condition`, `send_input`, `take_screenshot`
+- **Files:** `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `search_project`, `list_resources`, `check_script`
+- **Project settings:** `get_project_setting`, `set_project_setting`, `get_input_action`, `set_input_action`, `remove_input_action`, `set_autoload`, `remove_autoload`, `list_autoloads`
+- **Scene and resources:** `get_scene_tree`, `get_class_info`, `get_resource`, `instantiate_scene`, `create_inherited_scene`, `create_scene`, `open_scene`, `reload_scene`, `add_node`, `set_node_property`, `set_node_properties`, `remove_node`, `rename_node`, `duplicate_node`, `reparent_node`, `attach_script`, `add_node_group`, `remove_node_group`, `connect_signal`, `disconnect_signal`, `create_resource`, `edit_resource`, `save_scene`, `save_scene_as`, `delete_scene`, `batch_edit`, `undo_last_batch`
+- **Domain helpers:** `create_material`, `create_shader`, `create_animation`, `list_audio_buses`, `set_audio_bus`, `create_theme`, `edit_theme`
+- **UID:** `get_uid`, `update_project_uids`
 
 ## Development
 
@@ -248,3 +239,6 @@ GitHub Actions runs ruff, mypy, and pytest on Linux, macOS, and Windows for Pyth
 - `run_tests` timeout covers the whole headless Godot process, not each individual test. A hanging test fails the run with a timeout error.
 - `export_project` requires export templates installed for the target preset. Output paths must stay inside the project directory.
 - Inherited scenes can preserve property overrides and added nodes; removing a node that exists in the base scene blocks save with a clear error.
+- Script diagnostics use Godot `--check-only`; Godot reports the error line, so `column` defaults to 1 unless Godot provides a column.
+- `undo_last_batch` keeps snapshots in memory for the current server session only. Restarting the server clears batch undo history.
+- `scaffold_project` creates minimal `empty`, `2d`, or `3d` starter files and does not install export presets or run the editor.

@@ -8,13 +8,17 @@ from pathlib import Path
 
 import pytest
 
+from gdmcp.batch import BatchService
 from gdmcp.config import Settings
 from gdmcp.daemon import DaemonManager
+from gdmcp.diagnostics import ScriptDiagnosticsService
+from gdmcp.domain import DomainService
 from gdmcp.errors import ErrorCode, GdmcpError
 from gdmcp.files import FileService
 from gdmcp.project_ops import ProjectOpsService
 from gdmcp.project_settings import ProjectSettingsService
 from gdmcp.runner import ProcessService
+from gdmcp.scaffold import ScaffoldService
 from gdmcp.scene import SceneService
 from gdmcp.testing import SuiteRunner
 from gdmcp.uid import UidService
@@ -1220,3 +1224,112 @@ async def test_game_bridge_input_and_screenshot(
         await processes.stop_project()
     finally:
         await processes.close()
+
+
+@requires_godot
+async def test_p1_diagnostics_domain_batch_and_scaffold(
+    project: Path, settings: Settings, manager: DaemonManager, tmp_path: Path
+) -> None:
+    scenes = SceneService(settings, manager)
+    await scenes.create_scene("scenes/a.tscn", root_name="A", root_type="Node2D")
+    await scenes.create_scene("scenes/b.tscn", root_name="B", root_type="Node2D")
+
+    diagnostics = ScriptDiagnosticsService(settings)
+    (project / "good.gd").write_text("extends Node\n\nvar value := 1\n")
+    checked = await diagnostics.check_script("good.gd")
+    assert checked["ok"] is True
+    assert checked["diagnostics"] == []
+    (project / "bad.gd").write_text("extends Node\nfunc broken(:\n")
+    failed = await diagnostics.check_script("bad.gd")
+    assert failed["ok"] is False
+    rows = failed["diagnostics"]
+    assert isinstance(rows, list)
+    assert rows[0]["file"] == "res://bad.gd"
+    assert rows[0]["line"] == 2
+    assert rows[0]["column"] >= 1
+    assert "Parse Error" in rows[0]["message"]
+
+    domain = DomainService(settings, manager)
+    animation = await domain.create_animation(
+        "animations/walk.tres",
+        [
+            {
+                "type": "position_3d",
+                "path": "Player:position",
+                "keys": [
+                    {"time": 0.0, "value": [0, 0, 0]},
+                    {"time": 0.5, "value": [1, 0, 0]},
+                ],
+            }
+        ],
+        length=1.0,
+        loop_mode="linear",
+    )
+    assert animation["saved"] is True
+    assert (project / "animations" / "walk.tres").is_file()
+    bus = await domain.set_audio_bus("SFX", volume_db=-6.0)
+    assert bus["saved"] is True
+    buses = await domain.list_audio_buses()
+    assert any(row["name"] == "SFX" for row in buses["buses"] if isinstance(row, dict))
+    theme = await domain.create_theme(
+        "ui/theme.tres",
+        [
+            {
+                "kind": "color",
+                "theme_type": "Button",
+                "name": "font_color",
+                "value": "#ff0000",
+            },
+            {
+                "kind": "font_size",
+                "theme_type": "Button",
+                "name": "font_size",
+                "value": 24,
+            },
+        ],
+    )
+    assert theme["saved"] is True
+    resource = await scenes.get_resource("ui/theme.tres")
+    props = resource["properties"]
+    assert isinstance(props, dict)
+    assert props["Button/font_sizes/font_size"] == 24
+
+    original_a = (project / "scenes" / "a.tscn").read_text()
+    original_b = (project / "scenes" / "b.tscn").read_text()
+    batch = BatchService(settings, manager)
+    result = await batch.batch_edit(
+        [
+            {
+                "path": "scenes/a.tscn",
+                "operations": [
+                    {
+                        "op": "add_node",
+                        "nodes": [{"name": "ChildA", "type": "Node2D"}],
+                    }
+                ],
+            },
+            {
+                "path": "scenes/b.tscn",
+                "operations": [
+                    {
+                        "op": "add_node",
+                        "nodes": [{"name": "ChildB", "type": "Node"}],
+                    }
+                ],
+            },
+        ]
+    )
+    assert result["ok"] is True
+    assert "ChildA" in (project / "scenes" / "a.tscn").read_text()
+    assert "ChildB" in (project / "scenes" / "b.tscn").read_text()
+    undone = await batch.undo_last_batch()
+    assert undone["undone"] is True
+    assert (project / "scenes" / "a.tscn").read_text() == original_a
+    assert (project / "scenes" / "b.tscn").read_text() == original_b
+
+    scaffold = ScaffoldService(settings)
+    target = tmp_path / "new-game"
+    created = await scaffold.scaffold_project(str(target), name="New Game", template="2d")
+    assert created["saved"] is True
+    assert (target / "project.godot").is_file()
+    assert "Node2D" in (target / "main.tscn").read_text()

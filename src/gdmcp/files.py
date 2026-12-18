@@ -77,7 +77,7 @@ def _create_temp_file(parent: Path, name: str) -> tuple[int, str]:
     raise OSError("could not create temporary file")
 
 
-def atomic_write_text(resolved: Path, content: str) -> int:
+def _atomic_write(resolved: Path, content: bytes) -> int:
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -95,7 +95,7 @@ def atomic_write_text(resolved: Path, content: str) -> int:
         try:
             if mode is not None:
                 os.chmod(tmp_path, mode)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            with os.fdopen(fd, "wb") as handle:
                 handle.write(content)
         except BaseException:
             try:
@@ -117,7 +117,15 @@ def atomic_write_text(resolved: Path, content: str) -> int:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-    return len(content.encode("utf-8"))
+    return len(content)
+
+
+def atomic_write_text(resolved: Path, content: str) -> int:
+    return _atomic_write(resolved, content.encode("utf-8"))
+
+
+def atomic_write_bytes(resolved: Path, content: bytes) -> int:
+    return _atomic_write(resolved, content)
 
 
 class FileService:

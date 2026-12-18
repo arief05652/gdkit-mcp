@@ -14,8 +14,11 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from .batch import BatchService
 from .config import Settings
 from .daemon import DaemonBackend, DaemonManager
+from .diagnostics import ScriptDiagnosticsService
+from .domain import DomainService
 from .errors import GdmcpError
 from .files import FileService
 from .godot import detect_godot_version, resolve_godot_binary
@@ -28,11 +31,14 @@ from .results import (
     AddNodeGroupResult,
     AddNodeResult,
     AttachScriptResult,
+    BatchEditResult,
     ClassInfoResult,
     ConnectSignalResult,
+    CreateAnimationResult,
     CreateInheritedSceneResult,
     CreateResourceResult,
     CreateSceneResult,
+    CreateShaderResult,
     DebugOutputResult,
     DeleteFileResult,
     DeleteSceneResult,
@@ -51,6 +57,7 @@ from .results import (
     HeadlessCheckResult,
     ImportProjectResult,
     InstantiateSceneResult,
+    ListAudioBusesResult,
     ListAutoloadsResult,
     ListProjectsResult,
     ListResourcesResult,
@@ -72,17 +79,22 @@ from .results import (
     RunTestsResult,
     SaveSceneAsResult,
     SaveSceneResult,
+    ScaffoldProjectResult,
     SceneTreeResult,
     ScreenshotResult,
+    ScriptDiagnosticsResult,
     SearchProjectResult,
     SendInputResult,
+    SetAudioBusResult,
     SetAutoloadResult,
     SetInputActionResult,
     SetNodePropertiesResult,
     SetNodePropertyResult,
     SetProjectSettingResult,
     StopProjectResult,
+    ThemeResult,
     UiElementsResult,
+    UndoBatchResult,
     UpdateUidsResult,
     VersionResult,
     WaitForConditionResult,
@@ -90,6 +102,7 @@ from .results import (
     WriteFileResult,
 )
 from .runner import ProcessService
+from .scaffold import ScaffoldService
 from .scene import SceneService
 from .testing import SuiteRunner
 from .uid import UidService
@@ -312,6 +325,29 @@ def create_server(
     project_ops_service = ProjectOpsService(resolved_settings)
     test_service = SuiteRunner(resolved_settings)
     uid_service = UidService(resolved_settings, daemon_manager)
+    diagnostics_service = ScriptDiagnosticsService(resolved_settings)
+    domain_service = DomainService(resolved_settings, daemon_manager)
+    batch_service = BatchService(resolved_settings, daemon_manager)
+    scaffold_service = ScaffoldService(resolved_settings)
+
+    async def with_script_diagnostics(
+        result: JsonObject,
+        project_path: str | None,
+    ) -> JsonObject:
+        result["ok"] = True
+        result["diagnostics"] = []
+        result["diagnostics_error"] = None
+        path = result.get("path")
+        if not isinstance(path, str) or not path.lower().endswith(".gd"):
+            return result
+        try:
+            checked = await diagnostics_service.check_script(path, project_path)
+            result["ok"] = bool(checked.get("ok", False))
+            diagnostics = checked.get("diagnostics")
+            result["diagnostics"] = diagnostics if isinstance(diagnostics, list) else []
+        except GdmcpError as exc:
+            result["diagnostics_error"] = exc.message
+        return result
 
     @asynccontextmanager
     async def lifespan(_server: FastMCP[None]) -> AsyncIterator[None]:
@@ -341,8 +377,14 @@ def create_server(
             "run non-headless, drive input with send_input, inspect with "
             "take_screenshot, and always stop the process with stop_project. Before "
             "starting a non-headless process, tell the user that a game window will "
-            "open and that you will close it after the check. All timeout arguments "
-            "are in seconds; use 1.5 for 1500 ms."
+            "open and that you will close it after the check. GDScript writes/edits "
+            "return structured diagnostics; re-check with check_script. Use domain "
+            "helpers for materials, shaders, animations, audio buses, and themes. "
+            "Use batch_edit for multi-scene edits with automatic rollback and "
+            "undo_last_batch to undo; use scaffold_project for new projects. After "
+            "implementing a feature, report a short input/output token usage summary "
+            "when your client exposes token usage. All timeout arguments are in "
+            "seconds; use 1.5 for 1500 ms."
         ),
         lifespan=lifespan,
     )
@@ -935,14 +977,15 @@ def create_server(
         overwrite: bool = True,
     ) -> WriteFileResult:
         try:
+            result = await file_service.write_file(
+                path,
+                content,
+                project_path,
+                overwrite=overwrite,
+            )
             return cast(
                 WriteFileResult,
-                await file_service.write_file(
-                    path,
-                    content,
-                    project_path,
-                    overwrite=overwrite,
-                ),
+                await with_script_diagnostics(result, project_path),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -964,15 +1007,16 @@ def create_server(
         replace_all: bool = False,
     ) -> EditFileResult:
         try:
+            result = await file_service.edit_file(
+                path,
+                old_text,
+                new_text,
+                project_path,
+                replace_all=replace_all,
+            )
             return cast(
                 EditFileResult,
-                await file_service.edit_file(
-                    path,
-                    old_text,
-                    new_text,
-                    project_path,
-                    replace_all=replace_all,
-                ),
+                await with_script_diagnostics(result, project_path),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
@@ -2136,6 +2180,314 @@ def create_server(
             return cast(
                 DeleteSceneResult,
                 await service.delete_scene(path, project_path, discard=discard),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="check_script",
+        description=(
+            "Check a GDScript file with headless Godot --check-only and return "
+            "structured diagnostics with file, line, column, and message."
+        ),
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def check_script(
+        path: str,
+        project_path: str | None = None,
+        timeout: TimeoutParam = None,
+    ) -> ScriptDiagnosticsResult:
+        try:
+            return cast(
+                ScriptDiagnosticsResult,
+                await diagnostics_service.check_script(
+                    path,
+                    project_path,
+                    timeout=timeout,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_material",
+        description=(
+            "Create a material resource (.tres/.material), defaulting to "
+            "StandardMaterial3D, with typed properties."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def create_material(
+        path: str,
+        material_type: str = "StandardMaterial3D",
+        properties: dict[str, object] | None = None,
+        project_path: str | None = None,
+        overwrite: bool = False,
+    ) -> CreateResourceResult:
+        try:
+            return cast(
+                CreateResourceResult,
+                await domain_service.create_material(
+                    path,
+                    material_type,
+                    properties,
+                    project_path,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_shader",
+        description="Write a Godot shader source file (.gdshader/.shader).",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def create_shader(
+        path: str,
+        code: str,
+        project_path: str | None = None,
+        overwrite: bool = False,
+    ) -> CreateShaderResult:
+        try:
+            return cast(
+                CreateShaderResult,
+                await domain_service.create_shader(
+                    path,
+                    code,
+                    project_path,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_animation",
+        description=(
+            "Create an Animation resource with value/3D/method tracks and keys. "
+            "Each track is {type, path, keys:[{time, value, transition?}]}."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def create_animation(
+        path: str,
+        tracks: list[dict[str, object]],
+        project_path: str | None = None,
+        length: float = 1.0,
+        loop_mode: str = "none",
+        overwrite: bool = False,
+    ) -> CreateAnimationResult:
+        try:
+            return cast(
+                CreateAnimationResult,
+                await domain_service.create_animation(
+                    path,
+                    tracks,
+                    project_path,
+                    length=length,
+                    loop_mode=loop_mode,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="list_audio_buses",
+        description="List Godot audio buses from the active project audio layout.",
+        annotations=_annotations(
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+    )
+    async def list_audio_buses(project_path: str | None = None) -> ListAudioBusesResult:
+        try:
+            return cast(
+                ListAudioBusesResult,
+                await domain_service.list_audio_buses(project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="set_audio_bus",
+        description=(
+            "Create or update an audio bus (volume_db, mute, solo, send) and save "
+            "the project default bus layout."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def set_audio_bus(
+        name: str,
+        project_path: str | None = None,
+        volume_db: float | None = None,
+        mute: bool | None = None,
+        solo: bool | None = None,
+        send: str | None = None,
+    ) -> SetAudioBusResult:
+        try:
+            return cast(
+                SetAudioBusResult,
+                await domain_service.set_audio_bus(
+                    name,
+                    project_path,
+                    volume_db=volume_db,
+                    mute=mute,
+                    solo=solo,
+                    send=send,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="create_theme",
+        description=(
+            "Create a Theme resource and apply color/font_size/constant entries. "
+            "Each entry is {kind, theme_type, name, value}."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=False,
+            idempotent=False,
+        ),
+    )
+    async def create_theme(
+        path: str,
+        properties: list[dict[str, object]] | None = None,
+        project_path: str | None = None,
+        overwrite: bool = False,
+    ) -> ThemeResult:
+        try:
+            return cast(
+                ThemeResult,
+                await domain_service.create_theme(
+                    path,
+                    properties,
+                    project_path,
+                    overwrite=overwrite,
+                ),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="edit_theme",
+        description="Load an existing Theme resource, update entries, and save it.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+        ),
+    )
+    async def edit_theme(
+        path: str,
+        properties: list[dict[str, object]],
+        project_path: str | None = None,
+    ) -> ThemeResult:
+        try:
+            return cast(
+                ThemeResult,
+                await domain_service.edit_theme(path, properties, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="batch_edit",
+        description=(
+            "Apply operations across multiple scenes atomically. Each edit is "
+            "{path, operations:[{op, ...}]}. On failure all scene files are rolled "
+            "back. Supported ops: set_node_property, set_node_properties, add_node, "
+            "remove_node, rename_node, duplicate_node, reparent_node, attach_script, "
+            "add_node_group, remove_node_group, connect_signal, disconnect_signal, "
+            "instantiate_scene."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def batch_edit(
+        edits: list[dict[str, object]],
+        project_path: str | None = None,
+    ) -> BatchEditResult:
+        try:
+            return cast(
+                BatchEditResult,
+                await batch_service.batch_edit(edits, project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="undo_last_batch",
+        description="Restore scene files from the last successful batch_edit in this session.",
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def undo_last_batch(project_path: str | None = None) -> UndoBatchResult:
+        try:
+            return cast(
+                UndoBatchResult,
+                await batch_service.undo_last_batch(project_path),
+            )
+        except GdmcpError as exc:
+            raise _tool_error(exc) from exc
+
+    @server.tool(
+        name="scaffold_project",
+        description=(
+            "Create a new Godot project scaffold (project.godot, main.tscn, main.gd) "
+            "with template empty, 2d, or 3d."
+        ),
+        annotations=_annotations(
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+        ),
+    )
+    async def scaffold_project(
+        path: str | None = None,
+        name: str | None = None,
+        template: str = "2d",
+        overwrite: bool = False,
+    ) -> ScaffoldProjectResult:
+        try:
+            return cast(
+                ScaffoldProjectResult,
+                await scaffold_service.scaffold_project(
+                    path,
+                    name,
+                    template=template,
+                    overwrite=overwrite,
+                ),
             )
         except GdmcpError as exc:
             raise _tool_error(exc) from exc
